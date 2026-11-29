@@ -138,6 +138,9 @@ class FakeNativeAdapter implements INativePlayerAdapter {
   bool get supportsTrackSelection => false;
 
   @override
+  Future<NativePlaybackHealth?> queryPlaybackHealth() async => null;
+
+  @override
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;

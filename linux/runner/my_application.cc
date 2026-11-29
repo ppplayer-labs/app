@@ -1,15 +1,172 @@
 #include "my_application.h"
 
+#include <dlfcn.h>
 #include <flutter_linux/flutter_linux.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
 
 #include "flutter/generated_plugin_registrant.h"
 
+namespace {
+
+constexpr unsigned int kGlVendor = 0x1F00;
+constexpr unsigned int kGlRenderer = 0x1F01;
+using GlGetStringFn = const unsigned char* (*)(unsigned int);
+
+GlGetStringFn ResolveGlGetString() {
+  void* sym = dlsym(RTLD_DEFAULT, "glGetString");
+  if (sym == nullptr) {
+    // OpenGL ES or GLVND may not be globally exported in RTLD_DEFAULT.
+    static void* gles_handle = dlopen("libGLESv2.so.2", RTLD_LAZY | RTLD_LOCAL);
+    if (gles_handle != nullptr) {
+      sym = dlsym(gles_handle, "glGetString");
+    }
+  }
+  if (sym == nullptr) {
+    static void* gl_handle = dlopen("libGL.so.1", RTLD_LAZY | RTLD_LOCAL);
+    if (gl_handle != nullptr) {
+      sym = dlsym(gl_handle, "glGetString");
+    }
+  }
+  return reinterpret_cast<GlGetStringFn>(sym);
+}
+
+bool IsTruthyEnv(const gchar* value) {
+  if (value == nullptr) return false;
+  return g_ascii_strcasecmp(value, "1") == 0 ||
+         g_ascii_strcasecmp(value, "true") == 0 ||
+         g_ascii_strcasecmp(value, "yes") == 0;
+}
+
+void QueryOpenGlStrings(GtkWidget* widget,
+                        gchar** out_renderer,
+                        gchar** out_vendor) {
+  *out_renderer = nullptr;
+  *out_vendor = nullptr;
+
+  GlGetStringFn gl_get_string = ResolveGlGetString();
+  if (gl_get_string == nullptr) {
+    return;
+  }
+
+  // Try the currently bound context first (avoids creating an extra context
+  // when Flutter's GL context is already active on this thread).
+  const unsigned char* renderer = gl_get_string(kGlRenderer);
+  const unsigned char* vendor = gl_get_string(kGlVendor);
+  if (renderer != nullptr && renderer[0] != '\0') {
+    *out_renderer = g_strdup(reinterpret_cast<const char*>(renderer));
+    if (vendor != nullptr && vendor[0] != '\0') {
+      *out_vendor = g_strdup(reinterpret_cast<const char*>(vendor));
+    }
+    return;
+  }
+
+  if (widget == nullptr) {
+    return;
+  }
+  GdkWindow* gdk_window = gtk_widget_get_window(widget);
+  if (gdk_window == nullptr) {
+    GtkWidget* toplevel = gtk_widget_get_toplevel(widget);
+    if (toplevel != nullptr) {
+      gdk_window = gtk_widget_get_window(toplevel);
+    }
+  }
+  if (gdk_window == nullptr) {
+    return;
+  }
+
+  GdkGLContext* previous_ctx = gdk_gl_context_get_current();
+  g_autoptr(GError) error = nullptr;
+  g_autoptr(GdkGLContext) temp_ctx =
+      gdk_window_create_gl_context(gdk_window, &error);
+  if (temp_ctx == nullptr) {
+    return;
+  }
+  if (!gdk_gl_context_realize(temp_ctx, &error)) {
+    return;
+  }
+
+  gdk_gl_context_make_current(temp_ctx);
+  renderer = gl_get_string(kGlRenderer);
+  vendor = gl_get_string(kGlVendor);
+  if (renderer != nullptr && renderer[0] != '\0') {
+    *out_renderer = g_strdup(reinterpret_cast<const char*>(renderer));
+  }
+  if (vendor != nullptr && vendor[0] != '\0') {
+    *out_vendor = g_strdup(reinterpret_cast<const char*>(vendor));
+  }
+
+  if (previous_ctx != nullptr) {
+    gdk_gl_context_make_current(previous_ctx);
+  } else {
+    gdk_gl_context_clear_current();
+  }
+}
+
+void HandleLinuxGraphicsMethodCall(FlMethodChannel* /*channel*/,
+                                   FlMethodCall* method_call,
+                                   gpointer user_data) {
+  g_autoptr(FlMethodResponse) response = nullptr;
+  const gchar* method = fl_method_call_get_name(method_call);
+
+  if (g_strcmp0(method, "getGraphicsCapabilities") == 0) {
+    GtkWidget* view_widget = GTK_WIDGET(user_data);
+
+    const gchar* backend = "unknown";
+    GdkDisplay* display = gdk_display_get_default();
+#ifdef GDK_WINDOWING_WAYLAND
+    if (display != nullptr && GDK_IS_WAYLAND_DISPLAY(display)) {
+      backend = "wayland";
+    }
+#endif
+#ifdef GDK_WINDOWING_X11
+    if (g_strcmp0(backend, "unknown") == 0 && display != nullptr &&
+        GDK_IS_X11_DISPLAY(display)) {
+      backend = "x11";
+    }
+#endif
+
+    g_autofree gchar* renderer = nullptr;
+    g_autofree gchar* vendor = nullptr;
+    QueryOpenGlStrings(view_widget, &renderer, &vendor);
+
+    const gchar* gallium = g_getenv("GALLIUM_DRIVER");
+    const gboolean sw_env = IsTruthyEnv(g_getenv("LIBGL_ALWAYS_SOFTWARE"));
+
+    g_autoptr(FlValue) result = fl_value_new_map();
+    fl_value_set_string_take(result, "displayBackend",
+                             fl_value_new_string(backend));
+    fl_value_set_string_take(
+        result, "glRenderer",
+        renderer != nullptr ? fl_value_new_string(renderer)
+                            : fl_value_new_null());
+    fl_value_set_string_take(
+        result, "glVendor",
+        vendor != nullptr ? fl_value_new_string(vendor) : fl_value_new_null());
+    fl_value_set_string_take(result, "libglAlwaysSoftware",
+                             fl_value_new_bool(sw_env));
+    fl_value_set_string_take(
+        result, "galliumDriver",
+        gallium != nullptr ? fl_value_new_string(gallium) : fl_value_new_null());
+
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+  } else {
+    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  }
+
+  fl_method_call_respond(method_call, response, nullptr);
+}
+
+}  // namespace
+
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  FlMethodChannel* linux_graphics_channel;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -75,6 +232,16 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
+  g_autoptr(FlStandardMethodCodec) graphics_codec =
+      fl_standard_method_codec_new();
+  g_clear_object(&self->linux_graphics_channel);
+  self->linux_graphics_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "com.ppplayer.app/linux_graphics", FL_METHOD_CODEC(graphics_codec));
+  fl_method_channel_set_method_call_handler(
+      self->linux_graphics_channel, HandleLinuxGraphicsMethodCall, view,
+      nullptr);
+
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
@@ -120,6 +287,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  g_clear_object(&self->linux_graphics_channel);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }

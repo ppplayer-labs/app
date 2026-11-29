@@ -530,10 +530,10 @@ packages:
     dependency: "direct main"
     description:
       name: flutter_chromium_webview
-      sha256: bcfc029482c8743aed067b8500f5ea90e5c2e2cafd2ef54f5dcd11a47a677358
+      sha256: "8c26d5b9effb01f1aee775d0a10f1d038c98bcb11a3b87f13e41110d92fa0e44"
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.8"
+    version: "0.5.9"
   flutter_chromium_webview_platform_interface:
     dependency: transitive
     description:
