@@ -175,6 +175,10 @@ fn get_tag_for_file(file: &str) -> Result<(TaggedFile, Tag)> {
 
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
-    // Default utilities - feel free to customize
+    // On Linux, avoid forcing RUST_BACKTRACE=1 during init so expected lofty
+    // parse failures on unsupported/corrupted media do not trigger unnecessary
+    // stack unwinding across ELF DSO boundaries. Explicit user-set
+    // RUST_BACKTRACE remains respected.
+    #[cfg(not(target_os = "linux"))]
     flutter_rust_bridge::setup_default_user_utils();
 }

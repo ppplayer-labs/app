@@ -61,6 +61,9 @@ class _FakePlayer extends PlayerNotifier {
 AnimatedEqualizer _eq(WidgetTester t) =>
     t.widget<AnimatedEqualizer>(find.byType(AnimatedEqualizer));
 
+AnimatedEqualizerState _eqState(WidgetTester t) =>
+    t.state<AnimatedEqualizerState>(find.byType(AnimatedEqualizer));
+
 void main() {
   group('PlaybackIndicator', () {
     testWidgets('follows playing → paused → resumed and track changes', (
@@ -99,17 +102,23 @@ void main() {
       player.setPlaying(true);
       await tester.pump();
       expect(_eq(tester).animating, isTrue);
-      expect(tester.hasRunningAnimations, isTrue);
+      expect(_eqState(tester).isTimerActive, isTrue);
+      // Must NOT schedule an unconstrained 60 FPS VSync ticker.
+      expect(tester.hasRunningAnimations, isFalse);
+      final initialStep = _eqState(tester).currentStep;
+      await tester.pump(AnimatedEqualizer.stepInterval);
+      expect(_eqState(tester).currentStep, isNot(equals(initialStep)));
 
       player.setPlaying(false);
       await tester.pump();
       expect(_eq(tester).animating, isFalse);
+      expect(_eqState(tester).isTimerActive, isFalse);
       expect(tester.hasRunningAnimations, isFalse); // static, no ticking
 
       player.setPlaying(true);
       await tester.pump();
       expect(_eq(tester).animating, isTrue);
-      expect(tester.hasRunningAnimations, isTrue);
+      expect(_eqState(tester).isTimerActive, isTrue);
 
       // Track changed: indicator moves to the new active track.
       player.setIndex(1);
@@ -122,6 +131,63 @@ void main() {
       await tester.pump();
       expect(find.byType(AnimatedEqualizer), findsNothing);
     });
+
+    testWidgets(
+      'AnimatedEqualizer stops under TickerMode=false, reduced motion, and avoids parent rebuilds',
+      (tester) async {
+        var parentBuilds = 0;
+
+        Widget buildTree({
+          required bool tickerEnabled,
+          required bool disableAnimations,
+        }) {
+          return MediaQuery(
+            data: MediaQueryData(disableAnimations: disableAnimations),
+            child: TickerMode(
+              enabled: tickerEnabled,
+              child: Directionality(
+                textDirection: TextDirection.ltr,
+                child: Builder(
+                  builder: (_) {
+                    parentBuilds++;
+                    return const AnimatedEqualizer(
+                      color: Colors.purple,
+                      animating: true,
+                    );
+                  },
+                ),
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(
+          buildTree(tickerEnabled: true, disableAnimations: false),
+        );
+        expect(find.byType(RepaintBoundary), findsWidgets);
+        expect(_eqState(tester).isTimerActive, isTrue);
+        final buildsAfterMount = parentBuilds;
+
+        // Advance through 5 discrete steps (~450 ms) — parent must NOT rebuild.
+        await tester.pump(AnimatedEqualizer.stepInterval * 5);
+        expect(parentBuilds, equals(buildsAfterMount));
+
+        // Disabling TickerMode (e.g. inactive route/hidden subtree) stops timer.
+        await tester.pumpWidget(
+          buildTree(tickerEnabled: false, disableAnimations: false),
+        );
+        expect(_eqState(tester).isTimerActive, isFalse);
+
+        // Enabling reduced motion stops timer even when TickerMode is enabled.
+        await tester.pumpWidget(
+          buildTree(tickerEnabled: true, disableAnimations: true),
+        );
+        expect(_eqState(tester).isTimerActive, isFalse);
+
+        // Disposing widget leaves zero active timers.
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   });
 
   group('handleTapOnCurrentTrack', () {

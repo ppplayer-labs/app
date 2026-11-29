@@ -158,10 +158,50 @@ String _extForMime(String? mime) => switch (mime?.toLowerCase()) {
   _ => '.jpg',
 };
 
+/// Container extensions that Rust `lofty` does not parse for audio tags.
+/// Skipping FFI for these formats avoids noisy parse errors and unnecessary
+/// Rust thread-pool work while falling back cleanly to filename metadata.
+const Set<String> _kUnsupportedTagExtensions = {
+  '.webm',
+  '.mkv',
+  '.avi',
+  '.mov',
+  '.flv',
+  '.wmv',
+  '.ts',
+  '.m2ts',
+  '.3gp',
+  '.ogv',
+  '.vob',
+  '.mpg',
+  '.mpeg',
+};
+
+/// Returns true if [filePath] has a container extension that may carry tags
+/// readable by `metadata_god` (`lofty`).
+bool isSupportedByMetadataGod(String filePath) {
+  final ext = p.extension(filePath).toLowerCase();
+  if (ext.isEmpty) return false;
+  return !_kUnsupportedTagExtensions.contains(ext);
+}
+
 bool _metadataGodInitialized = false;
 Future<void>? _metadataGodInit;
 
 Future<ExtractedMetadata> _doExtract(String filePath) async {
+  if (!isSupportedByMetadataGod(filePath)) {
+    return _buildFallback(filePath);
+  }
+
+  try {
+    final stat = await File(filePath).stat();
+    if (stat.type != FileSystemEntityType.file || stat.size <= 0) {
+      return _buildFallback(filePath);
+    }
+  } catch (_) {
+    return _buildFallback(filePath);
+  }
+
   if (!_metadataGodInitialized &&
       !Platform.environment.containsKey('FLUTTER_TEST')) {
     // Share one in-flight init so concurrent extractions wait for the Rust

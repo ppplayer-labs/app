@@ -10,6 +10,8 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:pp_playback_engine/pp_playback_engine.dart'
+    show LinuxGraphicsCapabilityProbe;
 
 import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
@@ -115,6 +117,12 @@ void main() async {
   startupLog('Flutter binding initialized');
   MediaKit.ensureInitialized();
   startupLog('MediaKit initialized');
+  if (!kIsWeb && Platform.isLinux) {
+    await LinuxGraphicsCapabilityProbe.warmUp();
+    startupLog(
+      'Linux graphics probe complete: ${LinuxGraphicsCapabilityProbe.currentStrategy}',
+    );
+  }
 
   // Load environment variables (wrap in try-catch in case it's missing)
   startupLog('dotenv load start');

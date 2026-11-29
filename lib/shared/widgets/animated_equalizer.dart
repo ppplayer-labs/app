@@ -1,10 +1,15 @@
+import 'dart:async';
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../core/player/player_provider.dart';
 
-/// Equalizer bars. Animates only while [animating] is true; otherwise the bars
-/// are frozen in a fixed, static pose.
+/// Equalizer bars. Animates at a low-overhead discrete cadence (~11.1 Hz) only
+/// while [animating] is true, [TickerMode] is enabled, and platform reduced
+/// motion ([MediaQueryData.disableAnimations]) is not active; otherwise the
+/// bars are frozen in a fixed static pose with zero timers or tickers running.
 class AnimatedEqualizer extends StatefulWidget {
   final Color color;
   final double size;
@@ -17,59 +22,99 @@ class AnimatedEqualizer extends StatefulWidget {
     this.animating = true,
   });
 
+  /// Discrete update interval (~11.1 distinct visual updates per second).
+  static const Duration stepInterval = Duration(milliseconds: 90);
+
+  /// Quantized phase steps per 810 ms animation cycle.
+  static const int stepCount = 9;
+
   @override
-  State<AnimatedEqualizer> createState() => _AnimatedEqualizerState();
+  State<AnimatedEqualizer> createState() => AnimatedEqualizerState();
 }
 
-class _AnimatedEqualizerState extends State<AnimatedEqualizer>
-    with SingleTickerProviderStateMixin {
+@visibleForTesting
+class AnimatedEqualizerState extends State<AnimatedEqualizer> {
   static const double _staticValue = 0.3;
-  late AnimationController _controller;
+
+  final ValueNotifier<int> _stepNotifier = ValueNotifier<int>(0);
+  Timer? _timer;
+  bool _tickerEnabled = true;
+  bool _disableAnimations = false;
+
+  @visibleForTesting
+  bool get isTimerActive => _timer?.isActive ?? false;
+
+  @visibleForTesting
+  int get currentStep => _stepNotifier.value;
+
+  bool get _shouldAnimate =>
+      widget.animating && _tickerEnabled && !_disableAnimations;
 
   @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-    );
-    _sync();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextTickerEnabled = TickerMode.valuesOf(context).enabled;
+    final nextDisableAnimations = MediaQuery.disableAnimationsOf(context);
+    if (nextTickerEnabled != _tickerEnabled ||
+        nextDisableAnimations != _disableAnimations) {
+      _tickerEnabled = nextTickerEnabled;
+      _disableAnimations = nextDisableAnimations;
+    }
+    _syncTimer();
   }
 
   @override
   void didUpdateWidget(covariant AnimatedEqualizer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.animating != widget.animating) _sync();
+    if (oldWidget.animating != widget.animating) {
+      _syncTimer();
+    }
   }
 
-  void _sync() {
-    if (widget.animating) {
-      _controller.repeat();
+  void _syncTimer() {
+    if (_shouldAnimate) {
+      _timer ??= Timer.periodic(AnimatedEqualizer.stepInterval, (_) {
+        if (!mounted) {
+          _stopTimer();
+          return;
+        }
+        _stepNotifier.value =
+            (_stepNotifier.value + 1) % AnimatedEqualizer.stepCount;
+      });
     } else {
-      _controller.stop();
-      _controller.value = _staticValue;
+      _stopTimer();
+      // Reset to static pose when paused, off-screen, or under reduced motion.
+      if (_stepNotifier.value != -1) {
+        _stepNotifier.value = -1;
+      }
     }
+  }
+
+  void _stopTimer() {
+    _timer?.cancel();
+    _timer = null;
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _stopTimer();
+    _stepNotifier.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: widget.size,
-      height: widget.size,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          _Bar(controller: _controller, color: widget.color, offset: 0.0),
-          _Bar(controller: _controller, color: widget.color, offset: 1.0),
-          _Bar(controller: _controller, color: widget.color, offset: 2.0),
-        ],
+    return RepaintBoundary(
+      child: SizedBox(
+        width: widget.size,
+        height: widget.size,
+        child: CustomPaint(
+          painter: _EqualizerPainter(
+            stepNotifier: _stepNotifier,
+            color: widget.color,
+            staticValue: _staticValue,
+          ),
+        ),
       ),
     );
   }
@@ -91,40 +136,54 @@ class PlaybackIndicator extends ConsumerWidget {
   }
 }
 
-class _Bar extends StatelessWidget {
-  final AnimationController controller;
-  final Color color;
-  final double offset;
-
-  const _Bar({
-    required this.controller,
+class _EqualizerPainter extends CustomPainter {
+  _EqualizerPainter({
+    required this.stepNotifier,
     required this.color,
-    required this.offset,
-  });
+    required this.staticValue,
+  }) : super(repaint: stepNotifier);
+
+  final ValueNotifier<int> stepNotifier;
+  final Color color;
+  final double staticValue;
+
+  static const double _barWidth = 3.0;
+  static const Radius _barRadius = Radius.circular(1.5);
+  static const List<double> _phaseOffsets = <double>[0.0, 1.0, 2.0];
 
   @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, child) {
-        // Use sine wave to smoothly interpolate height
-        final t = controller.value * 2 * math.pi;
-        final value = math.sin(t + offset);
-        // Normalize from [-1, 1] to [0.3, 1.0]
-        final heightFactor = 0.3 + 0.7 * ((value + 1) / 2);
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
 
-        return FractionallySizedBox(
-          heightFactor: heightFactor,
-          alignment: Alignment.bottomCenter,
-          child: Container(
-            width: 3.0,
-            decoration: BoxDecoration(
-              color: color,
-              borderRadius: BorderRadius.circular(1.5),
-            ),
-          ),
-        );
-      },
-    );
+    final step = stepNotifier.value;
+    final normalizedPhase = step < 0
+        ? staticValue
+        : step / AnimatedEqualizer.stepCount;
+    final t = normalizedPhase * 2 * math.pi;
+
+    // Match MainAxisAlignment.spaceEvenly spacing for 3 bars of width 3.0.
+    final gap = math.max(0.0, (size.width - (_barWidth * 3)) / 4);
+    for (var i = 0; i < _phaseOffsets.length; i++) {
+      final wave = math.sin(t + _phaseOffsets[i]);
+      final heightFactor = 0.3 + 0.7 * ((wave + 1) / 2);
+      final barHeight = size.height * heightFactor;
+      final left = gap + i * (_barWidth + gap);
+      final top = size.height - barHeight;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(left, top, _barWidth, barHeight),
+          _barRadius,
+        ),
+        paint,
+      );
+    }
   }
+
+  @override
+  bool shouldRepaint(covariant _EqualizerPainter oldDelegate) =>
+      oldDelegate.color != color ||
+      oldDelegate.staticValue != staticValue ||
+      oldDelegate.stepNotifier != stepNotifier;
 }

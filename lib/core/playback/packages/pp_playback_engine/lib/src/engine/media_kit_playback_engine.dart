@@ -9,6 +9,180 @@ import '../models/playback_event.dart';
 import '../models/playback_track.dart';
 import 'playback_controller.dart';
 import 'background_playback_experiment.dart';
+import 'linux_video_capabilities.dart';
+
+/// Authoritative snapshot of native player decoder and lifecycle state,
+/// used to distinguish recoverable hardware-decoder probe warnings/errors
+/// from genuine terminal playback failures.
+@immutable
+class NativePlaybackHealth {
+  const NativePlaybackHealth({
+    required this.isPlaying,
+    required this.isBuffering,
+    required this.eofReached,
+    required this.idleActive,
+    required this.hasSelectedAudioTrack,
+    required this.hasSelectedVideoTrack,
+    this.videoCodec,
+    this.audioCodec,
+    this.hwdecCurrent,
+    this.position = Duration.zero,
+    this.duration = Duration.zero,
+  });
+
+  final bool isPlaying;
+  final bool isBuffering;
+  final bool eofReached;
+  final bool idleActive;
+  final bool hasSelectedAudioTrack;
+  final bool hasSelectedVideoTrack;
+  final String? videoCodec;
+  final String? audioCodec;
+  final String? hwdecCurrent;
+  final Duration position;
+  final Duration duration;
+
+  bool get hasActiveDecoder =>
+      (videoCodec != null && videoCodec!.isNotEmpty) ||
+      (audioCodec != null && audioCodec!.isNotEmpty);
+
+  bool get hasSelectedMediaTrack =>
+      hasSelectedAudioTrack || hasSelectedVideoTrack;
+
+  /// True when the native player has active decoded/selected media and is not
+  /// idle or terminated at EOF.
+  bool get isHealthyForPlayback =>
+      !idleActive &&
+      !eofReached &&
+      (hasActiveDecoder || hasSelectedMediaTrack || duration > Duration.zero);
+
+  @override
+  String toString() =>
+      'NativePlaybackHealth(playing=$isPlaying, buffering=$isBuffering, '
+      'eof=$eofReached, idle=$idleActive, vTrack=$hasSelectedVideoTrack, '
+      'aTrack=$hasSelectedAudioTrack, vCodec=$videoCodec, aCodec=$audioCodec, '
+      'hwdec=$hwdecCurrent, pos=$position, dur=$duration)';
+}
+
+/// Classification of an error string reported by MediaKit / libmpv.
+enum MediaKitErrorClassification {
+  /// Fatal failure that should transition to [PlaybackState.error] immediately
+  /// (e.g. missing file, HTTP 403/404, corrupt/unrecognized container, no streams).
+  immediatelyTerminal,
+
+  /// Candidate hardware-decoder or codec-probe failure that libmpv may recover
+  /// from via software decoding fallback (e.g. `h264_v4l2m2m`, Vulkan/CUDA
+  /// probe errors, `[vd] Could not open codec.`). Must be confirmed against
+  /// authoritative player health before failing playback.
+  recoverableProbeCandidate,
+}
+
+/// Classifies raw MediaKit / libmpv error strings into terminal vs.
+/// recoverable decoder-probe candidates and maps them to canonical error codes.
+class MediaKitErrorClassifier {
+  const MediaKitErrorClassifier._();
+
+  static const List<String> _immediateTerminalMarkers = <String>[
+    'no such file',
+    'cannot open file',
+    'failed to open',
+    'permission denied',
+    'access denied',
+    'file_inaccessible',
+    '403',
+    'forbidden',
+    '404',
+    'not found',
+    'timeout',
+    'timed out',
+    'unreachable',
+    'connection refused',
+    'no route',
+    'tcp:',
+    'no video or audio streams',
+    'failed to recognize file format',
+    'moov atom not found',
+    'invalid data found',
+    'corrupt',
+    'error opening/initializing the selected',
+    'failed initializing any suitable gpu context',
+  ];
+
+  static const List<String> _recoverableProbeMarkers = <String>[
+    'could not open codec',
+    'v4l2m2m',
+    'could not find a valid device',
+    "can't configure decoder",
+    'vk_khr_video_decode_queue',
+    'failed setup for format vulkan',
+    'failed setup for format vaapi',
+    'failed setup for format cuda',
+    'failed setup for format vdpau',
+    'failed setup for format drm_prime',
+    'hwaccel initialisation returned error',
+    'hwaccel initialization returned error',
+    'cannot load libcuda',
+    'could not dynamically load cuda',
+    'avhwdevicecontext',
+    'hardware decoding',
+    'hwdec',
+    'vaapi',
+    'vdpau',
+    'nvdec',
+    'cuvid',
+    'qsv',
+    'no frame!',
+  ];
+
+  static MediaKitErrorClassification classify(String rawError) {
+    final err = rawError.toLowerCase();
+    for (final marker in _immediateTerminalMarkers) {
+      if (err.contains(marker)) {
+        return MediaKitErrorClassification.immediatelyTerminal;
+      }
+    }
+    for (final marker in _recoverableProbeMarkers) {
+      if (err.contains(marker)) {
+        return MediaKitErrorClassification.recoverableProbeCandidate;
+      }
+    }
+    return MediaKitErrorClassification.immediatelyTerminal;
+  }
+
+  static String mapErrorCode(String rawError) {
+    final errStr = rawError.toLowerCase();
+    if (errStr.contains('403') || errStr.contains('forbidden')) {
+      return 'error:forbidden';
+    }
+    if (errStr.contains('access') ||
+        errStr.contains('permission') ||
+        errStr.contains('no such file') ||
+        errStr.contains('cannot open file')) {
+      return 'error:file_inaccessible';
+    }
+    if (errStr.contains('moov atom') ||
+        errStr.contains('no video or audio streams') ||
+        errStr.contains('failed to recognize file format') ||
+        errStr.contains('invalid data') ||
+        errStr.contains('corrupt')) {
+      return 'error:unsupported_format';
+    }
+    if (errStr.contains('404') || errStr.contains('not found')) {
+      return 'error:not_found';
+    }
+    if (errStr.contains('timeout') ||
+        errStr.contains('timed out') ||
+        errStr.contains('unreachable') ||
+        errStr.contains('connection refused') ||
+        errStr.contains('no route')) {
+      return 'error:playback_timeout';
+    }
+    if (errStr.contains('format') || errStr.contains('codec')) {
+      return 'error:unsupported_format';
+    }
+    return 'error:playback_failed';
+  }
+}
 
 /// Returns an ISO-8601-like timestamp for diagnostic log lines.
 String _ts() {
@@ -67,6 +241,10 @@ abstract class INativePlayerAdapter {
   bool get supportsSubtitleTextSize;
   bool get supportsSubtitleBackgroundStyling;
 
+  /// Queries authoritative decoder and lifecycle state from the underlying
+  /// player, or returns null when unavailable (e.g. disposed or unsupported).
+  Future<NativePlaybackHealth?> queryPlaybackHealth();
+
   /// Dispose this adapter and its underlying player. Must be idempotent.
   Future<void> dispose();
 }
@@ -75,6 +253,7 @@ abstract class INativePlayerAdapter {
 class MediaKitPlayerAdapter implements INativePlayerAdapter {
   static Player? _sharedPlayer;
   static VideoController? _sharedVideoController;
+  static bool _linuxStrategyLogged = false;
 
   MediaKitPlayerAdapter({bool needsVideoSurface = true}) {
     _sharedPlayer ??= Player(
@@ -83,17 +262,63 @@ class MediaKitPlayerAdapter implements INativePlayerAdapter {
       ),
     );
     _player = _sharedPlayer!;
+
+    LinuxMediaKitVideoStrategy? linuxStrategy;
+    if (!kIsWeb && Platform.isLinux) {
+      linuxStrategy = LinuxGraphicsCapabilityProbe.currentStrategy;
+      if (!_linuxStrategyLogged) {
+        _linuxStrategyLogged = true;
+        debugPrint(
+          'MediaKitPlayerAdapter: Applying Linux video strategy: $linuxStrategy',
+        );
+      }
+      try {
+        if (linuxStrategy.gpuHwdecInterop != null) {
+          (_player.platform as dynamic).setProperty(
+            'gpu-hwdec-interop',
+            linuxStrategy.gpuHwdecInterop!,
+          );
+        }
+        (_player.platform as dynamic).setProperty('hwdec', linuxStrategy.hwdec);
+      } catch (e) {
+        debugPrint(
+          'MediaKitPlayerAdapter: Failed to apply Linux hwdec/interop properties: $e',
+        );
+      }
+    }
+
     if (needsVideoSurface) {
-      _sharedVideoController ??= VideoController(_sharedPlayer!);
+      _sharedVideoController ??=
+          linuxStrategy != null
+              ? VideoController(
+                _sharedPlayer!,
+                configuration: VideoControllerConfiguration(
+                  enableHardwareAcceleration:
+                      linuxStrategy.enableHardwareAcceleration,
+                  hwdec: linuxStrategy.hwdec,
+                ),
+              )
+              : VideoController(_sharedPlayer!);
       _videoController = _sharedVideoController;
     }
-    if (kDebugMode) {
-      _logSubscription = _player.stream.log.listen(
-        (event) => debugPrint(
-          'MPV_LOG: ${event.level} - ${event.prefix}: ${event.text}',
-        ),
-      );
-    }
+    _logSubscription = _player.stream.log.listen((event) {
+      if (kDebugMode) {
+        debugPrint('MPV_LOG: ${event.level} - ${event.prefix}: ${event.text}');
+      }
+      // media_kit's player.stream.error only forwards `level == 'error'` and
+      // omits `level == 'fatal'` (e.g. `fatal - cplayer: No video or audio
+      // streams selected.` on corrupted containers). Forward fatal libmpv
+      // messages so terminal media failures surface immediately instead of
+      // waiting for the startup watchdog timeout.
+      if (event.level == 'fatal' && !_fatalErrorController.isClosed) {
+        _fatalErrorController.add('${event.prefix}: ${event.text}');
+      }
+    });
+    _errorForwardSubscription = _player.stream.error.listen((err) {
+      if (!_fatalErrorController.isClosed) {
+        _fatalErrorController.add(err);
+      }
+    });
     try {
       // Enable ffmpeg HTTPS reconnects to prevent EOF/partial file when seeking
       (_player.platform as dynamic).setProperty(
@@ -118,6 +343,8 @@ class MediaKitPlayerAdapter implements INativePlayerAdapter {
   late final Player _player;
   VideoController? _videoController;
   StreamSubscription<PlayerLog>? _logSubscription;
+  StreamSubscription<String>? _errorForwardSubscription;
+  final _fatalErrorController = StreamController<String>.broadcast();
   bool _disposed = false;
 
   @override
@@ -134,7 +361,7 @@ class MediaKitPlayerAdapter implements INativePlayerAdapter {
   @override
   Stream<Duration> get bufferStream => _player.stream.buffer;
   @override
-  Stream<String> get errorStream => _player.stream.error;
+  Stream<String> get errorStream => _fatalErrorController.stream;
   @override
   Stream<bool> get completedStream => _player.stream.completed;
   @override
@@ -287,11 +514,82 @@ class MediaKitPlayerAdapter implements INativePlayerAdapter {
   bool get supportsSubtitleBackgroundStyling => true;
 
   @override
+  Future<NativePlaybackHealth?> queryPlaybackHealth() async {
+    if (_disposed) return null;
+    try {
+      final state = _player.state;
+      final selectedVideo = state.track.video;
+      final selectedAudio = state.track.audio;
+      final hasVideoTrack =
+          selectedVideo.id != 'no' && selectedVideo.id != 'auto';
+      final hasAudioTrack =
+          selectedAudio.id != 'no' && selectedAudio.id != 'auto';
+
+      String? videoCodec;
+      String? audioCodec;
+      String? hwdecCurrent;
+      bool eofReached = state.completed;
+      bool idleActive = false;
+
+      final platform = _player.platform;
+      if (!kIsWeb && platform != null) {
+        Future<String?> readProp(String name) async {
+          try {
+            final value = await (platform as dynamic).getProperty(name);
+            if (value == null) return null;
+            final text = value.toString().trim();
+            return text.isEmpty ? null : text;
+          } catch (_) {
+            return null;
+          }
+        }
+
+        final results = await Future.wait<String?>([
+          readProp('video-codec'),
+          readProp('audio-codec-name'),
+          readProp('hwdec-current'),
+          readProp('eof-reached'),
+          readProp('idle-active'),
+        ]);
+        videoCodec = results[0];
+        audioCodec = results[1];
+        hwdecCurrent = results[2];
+        if (results[3] != null) {
+          eofReached = results[3] == 'yes' || results[3] == 'true';
+        }
+        if (results[4] != null) {
+          idleActive = results[4] == 'yes' || results[4] == 'true';
+        }
+      }
+
+      return NativePlaybackHealth(
+        isPlaying: state.playing,
+        isBuffering: state.buffering,
+        eofReached: eofReached,
+        idleActive: idleActive,
+        hasSelectedAudioTrack: hasAudioTrack,
+        hasSelectedVideoTrack: hasVideoTrack,
+        videoCodec: videoCodec,
+        audioCodec: audioCodec,
+        hwdecCurrent: hwdecCurrent,
+        position: state.position,
+        duration: state.duration,
+      );
+    } catch (e) {
+      debugPrint('MediaKitPlayerAdapter: queryPlaybackHealth failed: $e');
+      return null;
+    }
+  }
+
+  @override
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
     await _logSubscription?.cancel();
     _logSubscription = null;
+    await _errorForwardSubscription?.cancel();
+    _errorForwardSubscription = null;
+    await _fatalErrorController.close();
     // We do NOT dispose the shared player to avoid native FFI crashes.
   }
 }
@@ -317,15 +615,26 @@ class NativePlaybackSession {
   final INativePlayerAdapter adapter;
   Duration progressBaseline;
   bool hasPlaybackProgress = false;
+  bool hasValidVideoParams = false;
+  bool hasValidDuration = false;
+  String? pendingProbeErrorCode;
+  Timer? probeConfirmationTimer;
   final List<StreamSubscription<dynamic>> subscriptions = [];
   bool _torn = false;
 
   VideoController? get videoController => adapter.videoController;
 
+  void clearPendingProbeError() {
+    probeConfirmationTimer?.cancel();
+    probeConfirmationTimer = null;
+    pendingProbeErrorCode = null;
+  }
+
   /// Cancel subscriptions and dispose the adapter exactly once (idempotent).
   Future<void> tear() async {
     if (_torn) return;
     _torn = true;
+    clearPendingProbeError();
     for (final sub in subscriptions) {
       sub.cancel();
     }
@@ -346,7 +655,14 @@ class MediaKitPlaybackEngine implements PlaybackController {
   /// lifecycle logic without a real media_kit player.
   final INativePlayerAdapter Function()? nativeAdapterFactory;
 
-  MediaKitPlaybackEngine({this.nativeAdapterFactory}) {
+  /// Bounded window used to confirm whether a candidate hardware-decoder probe
+  /// error recovered via software decoding or represents a genuine failure.
+  final Duration probeConfirmationTimeout;
+
+  MediaKitPlaybackEngine({
+    this.nativeAdapterFactory,
+    this.probeConfirmationTimeout = const Duration(milliseconds: 900),
+  }) {
     _initMediaKit();
   }
 
@@ -448,6 +764,7 @@ class MediaKitPlaybackEngine implements PlaybackController {
         if (_intendedState == PlaybackState.playing &&
             pos > session.progressBaseline) {
           session.hasPlaybackProgress = true;
+          session.clearPendingProbeError();
           _watchdogTimer?.cancel();
         }
         _updateStatus(
@@ -459,6 +776,12 @@ class MediaKitPlaybackEngine implements PlaybackController {
       }),
       a.durationStream.listen((dur) {
         if (session != _activeSession || _disposed) return;
+        if (dur > Duration.zero) {
+          session.hasValidDuration = true;
+          if (session.hasValidVideoParams) {
+            session.clearPendingProbeError();
+          }
+        }
         final track = _currentStatus.track;
         bool isSeekable =
             dur > Duration.zero ||
@@ -490,34 +813,12 @@ class MediaKitPlaybackEngine implements PlaybackController {
         );
       }),
       a.errorStream.listen((err) {
-        print('MediaKitPlaybackEngine: [ERROR] $err');
-        if (session != _activeSession || _disposed) return;
-        final errStr = err.toLowerCase();
-        String errorCode = 'error:playback_failed';
-        if (errStr.contains('403') || errStr.contains('forbidden')) {
-          errorCode = 'error:forbidden';
-        } else if (errStr.contains('404') || errStr.contains('not found')) {
-          errorCode = 'error:not_found';
-        } else if (errStr.contains('timeout') ||
-            errStr.contains('unreachable') ||
-            errStr.contains('connection refused') ||
-            errStr.contains('no route')) {
-          errorCode = 'error:playback_timeout';
-        } else if (errStr.contains('format') ||
-            errStr.contains('codec') ||
-            errStr.contains('corrupt')) {
-          errorCode = 'error:unsupported_format';
-        } else if (errStr.contains('access') || errStr.contains('permission')) {
-          errorCode = 'error:file_inaccessible';
-        }
-        _watchdogTimer?.cancel();
-        _updateStatus(
-          _currentStatus.copyWith(state: PlaybackState.error, error: errorCode),
-        );
+        _handleNativeError(session, err);
       }),
       a.completedStream.listen((completed) {
         if (!completed) return;
         if (session != _activeSession || _disposed) return;
+        session.clearPendingProbeError();
         _watchdogTimer?.cancel();
         _updateStatus(_currentStatus.copyWith(state: PlaybackState.ended));
       }),
@@ -542,6 +843,13 @@ class MediaKitPlaybackEngine implements PlaybackController {
         final w = params.w ?? 0;
         final h = params.h ?? 0;
         final hasDimensions = w > 0 && h > 0;
+        if (hasDimensions) {
+          session.hasValidVideoParams = true;
+          if (session.hasValidDuration ||
+              _intendedState == PlaybackState.paused) {
+            session.clearPendingProbeError();
+          }
+        }
 
         // If the track is statically known to be a video, don't let a transient 0x0
         // size param hide the view, which breaks native macOS texture binding.
@@ -560,6 +868,101 @@ class MediaKitPlaybackEngine implements PlaybackController {
         );
       }),
     ]);
+  }
+
+  void _handleNativeError(NativePlaybackSession session, String err) {
+    debugPrint('MediaKitPlaybackEngine: [ERROR] $err');
+    if (session != _activeSession || _disposed) return;
+
+    final errorCode = MediaKitErrorClassifier.mapErrorCode(err);
+    final classification = MediaKitErrorClassifier.classify(err);
+
+    if (classification == MediaKitErrorClassification.immediatelyTerminal) {
+      _failSessionError(session, errorCode);
+      return;
+    }
+
+    // Recoverable hardware-decoder/codec-probe candidate:
+    // If playback has already achieved real progress beyond its baseline, do
+    // not abort an active stream on a late probe message.
+    if (session.hasPlaybackProgress) {
+      debugPrint(
+        'MediaKitPlaybackEngine: Ignoring recoverable decoder-probe error '
+        'after confirmed playback progress: $err',
+      );
+      return;
+    }
+
+    // Record the first pending error code and arm a single deterministic,
+    // bounded confirmation timer. Repeated probe failures coalesce onto the
+    // existing timer so a burst of probe errors never delays real failures.
+    session.pendingProbeErrorCode ??= errorCode;
+    if (session.probeConfirmationTimer == null) {
+      debugPrint(
+        'MediaKitPlaybackEngine: Deferring recoverable decoder-probe error '
+        '($errorCode) for ${probeConfirmationTimeout.inMilliseconds}ms to '
+        'confirm software fallback: $err',
+      );
+      session.probeConfirmationTimer = Timer(probeConfirmationTimeout, () {
+        unawaited(_confirmPendingProbeError(session));
+      });
+    }
+  }
+
+  Future<void> _confirmPendingProbeError(NativePlaybackSession session) async {
+    if (_disposed || session != _activeSession) return;
+    session.probeConfirmationTimer = null;
+
+    final pendingCode = session.pendingProbeErrorCode;
+    if (pendingCode == null) return;
+
+    if (session.hasPlaybackProgress) {
+      session.clearPendingProbeError();
+      return;
+    }
+
+    final health = await session.adapter.queryPlaybackHealth();
+    if (_disposed || session != _activeSession) return;
+    if (session.pendingProbeErrorCode == null || session.hasPlaybackProgress) {
+      return;
+    }
+
+    final recoveredViaHealth =
+        health != null &&
+        health.isHealthyForPlayback &&
+        (health.hasActiveDecoder ||
+            session.hasValidVideoParams ||
+            health.position > session.progressBaseline);
+    final recoveredWhilePreparedPaused =
+        _intendedState == PlaybackState.paused &&
+        session.hasValidVideoParams &&
+        session.hasValidDuration &&
+        (health == null || (!health.idleActive && !health.eofReached));
+
+    if (recoveredViaHealth || recoveredWhilePreparedPaused) {
+      debugPrint(
+        'MediaKitPlaybackEngine: Decoder-probe error recovered '
+        '(health=$health, validVideo=${session.hasValidVideoParams}, '
+        'validDuration=${session.hasValidDuration}). Continuing playback.',
+      );
+      session.clearPendingProbeError();
+      return;
+    }
+
+    debugPrint(
+      'MediaKitPlaybackEngine: Pending decoder-probe error did not recover '
+      '(health=$health). Committing terminal error: $pendingCode',
+    );
+    _failSessionError(session, pendingCode);
+  }
+
+  void _failSessionError(NativePlaybackSession session, String errorCode) {
+    if (_disposed || session != _activeSession) return;
+    session.clearPendingProbeError();
+    _watchdogTimer?.cancel();
+    _updateStatus(
+      _currentStatus.copyWith(state: PlaybackState.error, error: errorCode),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -686,25 +1089,9 @@ class MediaKitPlaybackEngine implements PlaybackController {
         }
       } catch (e) {
         if (_disposed || _activeSession != session) return;
-        final errStr = e.toString().toLowerCase();
-        String errorCode = 'error:playback_failed';
-        if (errStr.contains('403') || errStr.contains('forbidden')) {
-          errorCode = 'error:forbidden';
-        } else if (errStr.contains('404') || errStr.contains('not found')) {
-          errorCode = 'error:not_found';
-        } else if (errStr.contains('timeout') ||
-            errStr.contains('unreachable') ||
-            errStr.contains('connection refused') ||
-            errStr.contains('no route')) {
-          errorCode = 'error:playback_timeout';
-        } else if (errStr.contains('format') || errStr.contains('codec')) {
-          errorCode = 'error:unsupported_format';
-        } else if (errStr.contains('access') ||
-            errStr.contains('no such file')) {
-          errorCode = 'error:file_inaccessible';
-        }
-        _updateStatus(
-          _currentStatus.copyWith(state: PlaybackState.error, error: errorCode),
+        _failSessionError(
+          session,
+          MediaKitErrorClassifier.mapErrorCode(e.toString()),
         );
       }
     }
@@ -838,24 +1225,10 @@ class MediaKitPlaybackEngine implements PlaybackController {
       } catch (e) {
         if (_disposed || _activeSession != session) return;
         if (_valid(myGen)) {
-          final errStr = e.toString().toLowerCase();
-          String errorCode = 'error:playback_failed';
-          if (errStr.contains('403') || errStr.contains('forbidden')) {
-            errorCode = 'error:forbidden';
-          } else if (errStr.contains('404') || errStr.contains('not found')) {
-            errorCode = 'error:not_found';
-          } else if (errStr.contains('timeout') ||
-              errStr.contains('unreachable') ||
-              errStr.contains('connection refused') ||
-              errStr.contains('no route')) {
-            errorCode = 'error:playback_timeout';
-          } else if (errStr.contains('format') || errStr.contains('codec')) {
-            errorCode = 'error:unsupported_format';
-          } else if (errStr.contains('access') ||
-              errStr.contains('no such file')) {
-            errorCode = 'error:file_inaccessible';
-          }
-          _failAttempt(myGen, errorCode);
+          _failAttempt(
+            myGen,
+            MediaKitErrorClassifier.mapErrorCode(e.toString()),
+          );
         }
       }
     }
@@ -1004,6 +1377,7 @@ class MediaKitPlaybackEngine implements PlaybackController {
   void _failAttempt(int generation, String error) {
     if (!_valid(generation)) return;
     _attemptActive = false;
+    _activeSession?.clearPendingProbeError();
     _watchdogTimer?.cancel();
     _updateStatus(
       _currentStatus.copyWith(state: PlaybackState.error, error: error),
@@ -1042,6 +1416,7 @@ class MediaKitPlaybackEngine implements PlaybackController {
     final session = _activeSession;
     _activeSession = null;
     if (session != null) {
+      session.clearPendingProbeError();
       for (final sub in session.subscriptions) {
         sub.cancel();
       }

@@ -3,6 +3,8 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart' hide Track;
+import 'package:pp_playback_engine/pp_playback_engine.dart'
+    show MediaKitErrorClassification, MediaKitErrorClassifier;
 
 /// Result of a video probe operation.
 enum VideoProbeResult {
@@ -111,6 +113,13 @@ class VideoProbeService {
       tracksSub = player.stream.tracks.listen(evaluate);
       errSub = player.stream.error.listen((err) {
         if (completer.isCompleted) return;
+        if (MediaKitErrorClassifier.classify(err) ==
+            MediaKitErrorClassification.recoverableProbeCandidate) {
+          debugPrint(
+            'VideoProbeService: ignoring recoverable decoder-probe error: $err',
+          );
+          return;
+        }
         completer.complete(VideoProbeResult.probeFailed);
       });
 
