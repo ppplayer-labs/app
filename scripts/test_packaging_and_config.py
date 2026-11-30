@@ -379,6 +379,35 @@ class PackagingAndConfigTests(unittest.TestCase):
         self.assertIn('snap info ppplayer', wf)
         self.assertNotIn('echo "$SNAPCRAFT_STORE_CREDENTIALS"', wf)
 
+    def test_snap_stable_promotion_workflow_is_promotion_only_and_fail_closed(self):
+        wf_path = ROOT / '.github/workflows/snap-stable-promotion.yml'
+        self.assertTrue(wf_path.is_file(), 'Missing dedicated snap-stable-promotion.yml workflow')
+        wf = wf_path.read_text(encoding='utf-8')
+
+        # Manual workflow_dispatch only, read-only permissions, protected main branch guard.
+        self.assertIn('workflow_dispatch:', wf)
+        self.assertNotIn('\n  push:', wf)
+        self.assertNotIn('\n  pull_request:', wf)
+        self.assertIn('contents: read', wf)
+        self.assertNotIn('contents: write', wf)
+        self.assertIn('refs/heads/main', wf)
+
+        # Strictly promotion-only: no build, pack, upload, remote-build, or GitHub release commands.
+        self.assertIn('snapcraft release ppplayer 10 latest/stable', wf)
+        self.assertNotIn('snapcraft upload', wf)
+        self.assertNotIn('snapcraft pack', wf)
+        self.assertNotIn('snapcraft remote-build', wf)
+        self.assertNotIn('snapcore/action-publish', wf)
+        self.assertNotIn('snapcore/action-build', wf)
+        self.assertNotIn('flutter build', wf)
+        self.assertNotIn('softprops/action-gh-release', wf)
+        self.assertNotIn('echo "$SNAPCRAFT_STORE_CREDENTIALS"', wf)
+
+        # Fail-closed input validation and post-promotion max_revision==10 guard.
+        self.assertIn('PROMOTE_PPPLAYER_REV10_TO_STABLE', wf)
+        self.assertIn('3TBjNPNJ3n66wl8RkaKfZ91b66RFBd1S', wf)
+        self.assertIn('max_rev == 10', wf)
+
     def test_windows_wack_hardening_removes_debug_zlib_and_normalizes_badge_and_dpi(self):
         cmake = (ROOT / 'windows/CMakeLists.txt').read_text(encoding='utf-8')
         win_res = (ROOT / 'windows/runner/resources/update_exe_resources.ps1').read_text(
