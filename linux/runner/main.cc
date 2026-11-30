@@ -4,6 +4,7 @@
 #include <string>
 #include <unistd.h>
 
+#include "linux_svga3d_fallback.h"
 #include "my_application.h"
 
 namespace {
@@ -45,6 +46,11 @@ void PreloadMetadataGodWithDeepbind() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Must run before GTK/EGL/Flutter Impeller initialize Mesa so VirtualBox
+  // VMSVGA SVGA3D guests safely fall back to llvmpipe without affecting any
+  // physical Intel/AMD/NVIDIA GPU or multi-GPU passthrough system.
+  ppplayer::MaybeEnableSvga3dSoftwareFallback();
+
   // Defense-in-depth: avoid auto-enabling RUST_BACKTRACE=1 in production while
   // preserving explicit user overrides (which are safe under RTLD_DEEPBIND).
   setenv("RUST_BACKTRACE", "0", 0);
