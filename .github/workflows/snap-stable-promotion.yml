@@ -1,0 +1,177 @@
+name: Promote Existing PPPlayer Snap Revision to Stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_version:
+        description: "Exact certified Snap version expected on revision 10 (must be 4.0.4)"
+        type: string
+        required: true
+        default: ""
+      expected_revision:
+        description: "Exact existing Snap Store revision to promote (must be 10)"
+        type: string
+        required: true
+        default: ""
+      target_channel:
+        description: "Exact destination channel (must be latest/stable)"
+        type: string
+        required: true
+        default: ""
+      confirmation:
+        description: "Exact confirmation phrase: PROMOTE_PPPLAYER_REV10_TO_STABLE"
+        type: string
+        required: true
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  promote-snap-stable:
+    name: Promote Certified Snap Revision 10 to latest/stable
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    steps:
+      - name: Validate Branch, Inputs & Credentials (Fail Closed)
+        env:
+          EXPECTED_VERSION: ${{ inputs.expected_version }}
+          EXPECTED_REVISION: ${{ inputs.expected_revision }}
+          TARGET_CHANNEL: ${{ inputs.target_channel }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Promotion workflow must run from refs/heads/main (got '${GITHUB_REF}')."
+            exit 1
+          fi
+          if [ -z "$SNAPCRAFT_STORE_CREDENTIALS" ]; then
+            echo "::error::SNAPCRAFT_STORE_CREDENTIALS secret is missing."
+            exit 1
+          fi
+          if [ "$EXPECTED_VERSION" != "4.0.4" ]; then
+            echo "::error::Rejected expected_version='$EXPECTED_VERSION' (only '4.0.4' is authorized)."
+            exit 1
+          fi
+          if [ "$EXPECTED_REVISION" != "10" ]; then
+            echo "::error::Rejected expected_revision='$EXPECTED_REVISION' (only revision '10' is authorized)."
+            exit 1
+          fi
+          if [ "$TARGET_CHANNEL" != "latest/stable" ]; then
+            echo "::error::Rejected target_channel='$TARGET_CHANNEL' (only 'latest/stable' is authorized)."
+            exit 1
+          fi
+          if [ "$CONFIRMATION" != "PROMOTE_PPPLAYER_REV10_TO_STABLE" ]; then
+            echo "::error::Confirmation phrase mismatch; refusing to promote."
+            exit 1
+          fi
+          echo "Validated inputs: snap=ppplayer version=${EXPECTED_VERSION} revision=${EXPECTED_REVISION} channel=${TARGET_CHANNEL}"
+
+      - name: Install Snapcraft CLI
+        run: |
+          set -euo pipefail
+          if ! command -v snapcraft >/dev/null 2>&1; then
+            sudo snap install snapcraft --classic
+          fi
+          snapcraft --version
+
+      - name: Audit Pre-Promotion Store State (Fail Closed)
+        id: preflight
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          set -euo pipefail
+          echo "=== Snap Store Public Info (Pre-Promotion) ==="
+          SNAP_INFO="$(snap info ppplayer)"
+          printf '%s\n' "$SNAP_INFO" | grep -E '^(name:|snap-id:|publisher:|channels:|  latest/)' || true
+
+          echo "=== Snapcraft Publisher Status (Pre-Promotion) ==="
+          SNAP_STATUS="$(snapcraft status ppplayer)"
+          printf '%s\n' "$SNAP_STATUS"
+
+          echo "=== Snapcraft Revisions (Pre-Promotion) ==="
+          SNAP_REVS="$(snapcraft revisions ppplayer | head -n 12)"
+          printf '%s\n' "$SNAP_REVS"
+
+          SNAP_INFO="$SNAP_INFO" SNAP_REVS="$SNAP_REVS" python3 - <<'PY'
+          import os, re, sys
+
+          info = os.environ["SNAP_INFO"]
+          revs = os.environ["SNAP_REVS"]
+
+          assert re.search(r'^name:\s+ppplayer\s*$', info, re.MULTILINE), "Unexpected snap name"
+          assert re.search(r'^snap-id:\s+3TBjNPNJ3n66wl8RkaKfZ91b66RFBd1S\s*$', info, re.MULTILINE), "Unexpected snap-id"
+
+          cand = re.search(r'^\s+latest/candidate:\s+(\S+)\s+\S+\s+\((\d+)\)', info, re.MULTILINE)
+          assert cand, "Could not parse latest/candidate from snap info"
+          cand_ver, cand_rev = cand.group(1), cand.group(2)
+          assert cand_ver == "4.0.4" and cand_rev == "10", (
+              f"Expected latest/candidate to be 4.0.4 (10), got {cand_ver} ({cand_rev})"
+          )
+
+          stable = re.search(r'^\s+latest/stable:\s+(\S+)\s+\S+\s+\((\d+)\)', info, re.MULTILINE)
+          assert stable, "Could not parse latest/stable from snap info"
+          stable_ver, stable_rev = stable.group(1), stable.group(2)
+          assert stable_rev in ("7", "10"), (
+              f"Unexpected latest/stable revision: {stable_ver} ({stable_rev}); expected rev 7 or already 10"
+          )
+
+          rev10_line = re.search(r'^\s*10\s+\S+\s+amd64\s+4\.0\.4\b', revs, re.MULTILINE)
+          assert rev10_line, "Revision 10 (amd64, 4.0.4) not found in snapcraft revisions output"
+
+          already_promoted = (stable_rev == "10" and stable_ver == "4.0.4")
+          print(f"PREFLIGHT_OK: candidate={cand_ver}({cand_rev}) stable={stable_ver}({stable_rev}) already_promoted={already_promoted}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"already_promoted={'true' if already_promoted else 'false'}\n")
+          PY
+
+      - name: Promote Existing Revision 10 to latest/stable (No Upload)
+        if: steps.preflight.outputs.already_promoted != 'true'
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          set -euo pipefail
+          echo "Executing existing-revision promotion: snapcraft release ppplayer 10 latest/stable"
+          snapcraft release ppplayer 10 latest/stable
+
+      - name: Verify Post-Promotion Store Channels & Zero New Revision
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          set -euo pipefail
+          echo "=== Snapcraft Publisher Status (Post-Promotion) ==="
+          POST_STATUS="$(snapcraft status ppplayer)"
+          printf '%s\n' "$POST_STATUS"
+
+          echo "=== Snapcraft Revisions (Post-Promotion) ==="
+          POST_REVS="$(snapcraft revisions ppplayer | head -n 12)"
+          printf '%s\n' "$POST_REVS"
+
+          echo "=== Snap Store Public Info (Post-Promotion) ==="
+          POST_INFO="$(snap info ppplayer)"
+          printf '%s\n' "$POST_INFO" | grep -E '^(name:|snap-id:|publisher:|channels:|  latest/)' || true
+
+          POST_INFO="$POST_INFO" POST_REVS="$POST_REVS" python3 - <<'PY'
+          import os, re
+
+          info = os.environ["POST_INFO"]
+          revs = os.environ["POST_REVS"]
+
+          stable = re.search(r'^\s+latest/stable:\s+(\S+)\s+\S+\s+\((\d+)\)', info, re.MULTILINE)
+          cand = re.search(r'^\s+latest/candidate:\s+(\S+)\s+\S+\s+\((\d+)\)', info, re.MULTILINE)
+          assert stable and stable.group(1) == "4.0.4" and stable.group(2) == "10", (
+              f"Expected latest/stable=4.0.4 (10), got {stable.groups() if stable else None}"
+          )
+          assert cand and cand.group(1) == "4.0.4" and cand.group(2) == "10", (
+              f"Expected latest/candidate=4.0.4 (10), got {cand.groups() if cand else None}"
+          )
+
+          rev_nums = [int(m.group(1)) for m in re.finditer(r'^\s*(\d+)\s+\d{4}-\d{2}-\d{2}', revs, re.MULTILINE)]
+          assert rev_nums, "Could not parse revision numbers from snapcraft revisions"
+          max_rev = max(rev_nums)
+          assert max_rev == 10, f"Unexpected new Snap revision created! Highest revision is {max_rev}, expected 10"
+          print(f"VERIFIED_POST_PROMOTION: stable=4.0.4(10) candidate=4.0.4(10) max_revision={max_rev} (zero new revision uploaded)")
+          PY
