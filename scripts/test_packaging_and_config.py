@@ -393,7 +393,7 @@ class PackagingAndConfigTests(unittest.TestCase):
         self.assertIn('refs/heads/main', wf)
 
         # Strictly promotion-only: no build, pack, upload, remote-build, or GitHub release commands.
-        self.assertIn('snapcraft release ppplayer 10 latest/stable', wf)
+        self.assertIn('snapcraft release ppplayer 10 stable', wf)
         self.assertNotIn('snapcraft upload', wf)
         self.assertNotIn('snapcraft pack', wf)
         self.assertNotIn('snapcraft remote-build', wf)

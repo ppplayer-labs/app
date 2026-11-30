@@ -134,8 +134,10 @@ jobs:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
         run: |
           set -euo pipefail
-          echo "Executing existing-revision promotion: snapcraft release ppplayer 10 latest/stable"
-          snapcraft release ppplayer 10 latest/stable
+          # The publisher macaroon is scoped to literal channel names (candidate, stable),
+          # where "stable" maps implicitly to track "latest" (latest/stable).
+          echo "Executing existing-revision promotion: snapcraft release ppplayer 10 stable"
+          snapcraft release ppplayer 10 stable
 
       - name: Verify Post-Promotion Store Channels & Zero New Revision
         env:
