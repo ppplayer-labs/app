@@ -377,6 +377,13 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Run Native Linux SVGA3D Fallback Tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -I linux/runner \
+            linux/runner/test_linux_svga3d_fallback.cc \
+            -o /tmp/ppplayer_svga3d_tests
+          /tmp/ppplayer_svga3d_tests
+
       - name: Build Linux Packages
         run: |
           chmod +x packaging/linux/scripts/build_linux.sh
