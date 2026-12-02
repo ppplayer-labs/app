@@ -4,15 +4,75 @@ import WebKit
 import CoreAudio
 import MediaPlayer
 
+// Scopes macOS App Nap prevention to active playback and brief track-transition
+// windows so background queues auto-advance uninterrupted while idle/paused
+// sessions remain eligible for macOS energy savings.
+private final class PPMacOSBackgroundPlaybackActivity {
+  private var activityToken: NSObjectProtocol?
+  private var releaseWorkItem: DispatchWorkItem?
+  private static let transitionGraceSeconds: TimeInterval = 15
+
+  func update(playing: Bool, processingState: String?) {
+    let keepActive = playing || processingState == "loading" || processingState == "buffering"
+    if keepActive {
+      cancelPendingRelease()
+      acquireIfNeeded()
+      return
+    }
+    if processingState == "completed" {
+      acquireIfNeeded()
+      scheduleRelease()
+      return
+    }
+    endImmediately()
+  }
+
+  func endImmediately() {
+    cancelPendingRelease()
+    if let token = activityToken {
+      ProcessInfo.processInfo.endActivity(token)
+      activityToken = nil
+    }
+  }
+
+  private func acquireIfNeeded() {
+    guard activityToken == nil else { return }
+    activityToken = ProcessInfo.processInfo.beginActivity(
+      options: .userInitiatedAllowingIdleSystemSleep,
+      reason: "Active background audio playback"
+    )
+  }
+
+  private func scheduleRelease() {
+    cancelPendingRelease()
+    let workItem = DispatchWorkItem { [weak self] in
+      self?.endImmediately()
+    }
+    releaseWorkItem = workItem
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.transitionGraceSeconds, execute: workItem)
+  }
+
+  private func cancelPendingRelease() {
+    releaseWorkItem?.cancel()
+    releaseWorkItem = nil
+  }
+
+  deinit {
+    endImmediately()
+  }
+}
+
 // macOS AudioService is intentionally bypassed; publish one native session and
 // route every command through Flutter's authoritative PlayerNotifier intent.
 private final class PPMacOSMediaControls {
   private let channel: FlutterMethodChannel
+  private let backgroundActivity: PPMacOSBackgroundPlaybackActivity
   private var targets: [(MPRemoteCommand, Any)] = []
   private var artworkPath: String?
   private var artwork: MPMediaItemArtwork?
 
-  init(messenger: FlutterBinaryMessenger) {
+  init(messenger: FlutterBinaryMessenger, backgroundActivity: PPMacOSBackgroundPlaybackActivity) {
+    self.backgroundActivity = backgroundActivity
     channel = FlutterMethodChannel(name: "com.ppplayer.app/macos_media_controls", binaryMessenger: messenger)
     let commands = MPRemoteCommandCenter.shared()
     bind(commands.playCommand, "play")
@@ -76,6 +136,10 @@ private final class PPMacOSMediaControls {
     info[MPMediaItemPropertyArtwork] = artwork
     MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
+    backgroundActivity.update(
+      playing: playing,
+      processingState: args["processingState"] as? String
+    )
   }
   deinit {
     for (command, target) in targets { command.removeTarget(target) }
@@ -177,22 +241,19 @@ class AppDelegate: FlutterAppDelegate {
   private var isPlaying = false
   private var isShuffle = false
   private var repeatMode = "none"
-  private var activityToken: NSObjectProtocol?
+  private let backgroundActivity = PPMacOSBackgroundPlaybackActivity()
 
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
-    // Prevent App Nap so the next song can start automatically when minimized
-    activityToken = ProcessInfo.processInfo.beginActivity(
-      options: .userInitiatedAllowingIdleSystemSleep,
-      reason: "Continuous background audio playback"
-    )
-
     if let controller = mainFlutterWindow?.contentViewController as? FlutterViewController {
       networkOutputsHost = PPNetworkOutputsHost(messenger: controller.engine.binaryMessenger)
       localFilesHost = PPLocalFilesHost(messenger: controller.engine.binaryMessenger)
       audioRoutes = PPMacOSAudioRoutes(messenger: controller.engine.binaryMessenger)
       castDiscovery = PPMacOSCastDiscovery(messenger: controller.engine.binaryMessenger)
-      mediaControls = PPMacOSMediaControls(messenger: controller.engine.binaryMessenger)
+      mediaControls = PPMacOSMediaControls(
+        messenger: controller.engine.binaryMessenger,
+        backgroundActivity: backgroundActivity
+      )
       methodChannel = FlutterMethodChannel(name: "com.ppplayer/dock_menu", binaryMessenger: controller.engine.binaryMessenger)
       
       methodChannel?.setMethodCallHandler { [weak self] (call: FlutterMethodCall, result: @escaping FlutterResult) in
@@ -259,6 +320,11 @@ class AppDelegate: FlutterAppDelegate {
       sender.windows.first?.makeKeyAndOrderFront(nil)
     }
     return true
+  }
+
+  override func applicationWillTerminate(_ notification: Notification) {
+    backgroundActivity.endImmediately()
+    super.applicationWillTerminate(notification)
   }
 }
 

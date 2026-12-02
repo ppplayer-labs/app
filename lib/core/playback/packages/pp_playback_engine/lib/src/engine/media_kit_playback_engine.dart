@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:media_kit/media_kit.dart' hide Track;
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -255,6 +256,32 @@ class MediaKitPlayerAdapter implements INativePlayerAdapter {
   static VideoController? _sharedVideoController;
   static bool _linuxStrategyLogged = false;
 
+  /// Unblocks `media_kit` calls when `VideoController` creation is parked on
+  /// `WidgetsBinding.addPostFrameCallback` while the desktop window is
+  /// minimized/hidden and vsync frames are suspended.
+  @visibleForTesting
+  static Future<void> unblockDetachedVideoControllerInit(
+    PlatformPlayer? platform, {
+    Duration timeout = const Duration(milliseconds: 250),
+  }) async {
+    if (platform == null ||
+        !platform.isVideoControllerAttached ||
+        platform.videoControllerCompleter.isCompleted) {
+      return;
+    }
+    try {
+      await platform.videoControllerCompleter.future.timeout(timeout);
+    } on TimeoutException {
+      if (!platform.videoControllerCompleter.isCompleted) {
+        debugPrint(
+          'MediaKitPlayerAdapter: VideoController init stalled off-screen; '
+          'unblocking audio-first native playback.',
+        );
+        platform.isVideoControllerAttached = false;
+      }
+    }
+  }
+
   MediaKitPlayerAdapter({bool needsVideoSurface = true}) {
     _sharedPlayer ??= Player(
       configuration: PlayerConfiguration(
@@ -288,17 +315,22 @@ class MediaKitPlayerAdapter implements INativePlayerAdapter {
     }
 
     if (needsVideoSurface) {
-      _sharedVideoController ??=
-          linuxStrategy != null
-              ? VideoController(
-                _sharedPlayer!,
-                configuration: VideoControllerConfiguration(
-                  enableHardwareAcceleration:
-                      linuxStrategy.enableHardwareAcceleration,
-                  hwdec: linuxStrategy.hwdec,
-                ),
-              )
-              : VideoController(_sharedPlayer!);
+      if (_sharedVideoController == null) {
+        _sharedVideoController =
+            linuxStrategy != null
+                ? VideoController(
+                  _sharedPlayer!,
+                  configuration: VideoControllerConfiguration(
+                    enableHardwareAcceleration:
+                        linuxStrategy.enableHardwareAcceleration,
+                    hwdec: linuxStrategy.hwdec,
+                  ),
+                )
+                : VideoController(_sharedPlayer!);
+        try {
+          WidgetsBinding.instance.ensureVisualUpdate();
+        } catch (_) {}
+      }
       _videoController = _sharedVideoController;
     }
     _logSubscription = _player.stream.log.listen((event) {
@@ -394,6 +426,7 @@ class MediaKitPlayerAdapter implements INativePlayerAdapter {
     bool play = false,
     Map<String, String>? httpHeaders,
   }) async {
+    await unblockDetachedVideoControllerInit(_player.platform);
     await (_cacheReady ??= _configureCacheDirectory());
     final scheme =
         kIsWeb ? '' : (Uri.tryParse(uri)?.scheme.toLowerCase() ?? '');
@@ -450,7 +483,11 @@ class MediaKitPlayerAdapter implements INativePlayerAdapter {
   @override
   Future<void> pause() => _player.pause();
   @override
-  Future<void> stop() => _player.stop();
+  Future<void> stop() async {
+    await unblockDetachedVideoControllerInit(_player.platform);
+    return _player.stop();
+  }
+
   @override
   Future<void> seek(Duration position) => _player.seek(position);
   @override

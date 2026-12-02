@@ -87,11 +87,9 @@ class _PlaybackViewState extends State<PlaybackView> {
     return mk.Video(
       key: ObjectKey(renderer),
       controller: renderer,
-      // Mobile background audio and explicit pause belong to the playback
-      // controller, including when this surface renders an audio-only file.
-      pauseUponEnteringBackgroundMode:
-          defaultTargetPlatform != TargetPlatform.iOS &&
-          defaultTargetPlatform != TargetPlatform.android,
+      // Background audio and explicit pause belong to the playback controller on
+      // all platforms, including when desktop windows are minimized or hidden.
+      pauseUponEnteringBackgroundMode: false,
       resumeUponEnteringForegroundMode: false,
       controls:
           widget.showControls ? mk.MaterialVideoControls : mk.NoVideoControls,

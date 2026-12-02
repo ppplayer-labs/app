@@ -5,6 +5,7 @@ import '../player/player_provider.dart';
 final dockMenuServiceProvider = Provider<DockMenuService>((ref) {
   final service = DockMenuService(ref);
   service.init();
+  ref.onDispose(service.dispose);
   return service;
 });
 
@@ -72,5 +73,9 @@ class DockMenuService {
           message: 'Method ${call.method} not implemented',
         );
     }
+  }
+
+  void dispose() {
+    _channel.setMethodCallHandler(null);
   }
 }

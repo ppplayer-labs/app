@@ -265,13 +265,11 @@ class _ScaffoldWithNavState extends ConsumerState<ScaffoldWithNav> {
       }
     }
 
-    final isWindowHidden = ref.watch(appWindowHiddenProvider);
-    final effectiveSurfaceVisible = isSurfaceVisible && !isWindowHidden;
     final underlyingEngine = playbackEngine is NetworkOutputController
         ? playbackEngine.localController
         : playbackEngine;
     if (underlyingEngine is ChromiumPlaybackEngine) {
-      underlyingEngine.setSurfaceVisible(effectiveSurfaceVisible);
+      underlyingEngine.setSurfaceVisible(isSurfaceVisible);
     }
 
     // Keep both endpoints available while the route reverses on close.

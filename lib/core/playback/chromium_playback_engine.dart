@@ -61,6 +61,8 @@ class ChromiumPlaybackEngine implements PlaybackController {
   bool _correctingPause = false;
   bool _renderingActive = true;
   bool _surfaceVisible = true;
+  bool _windowHidden = false;
+  bool _playerReady = false;
   bool _cefPermanentlyFailed = false;
   Object? _cefPermanentError;
   int _generation = 0;
@@ -75,6 +77,10 @@ class ChromiumPlaybackEngine implements PlaybackController {
   /// Whether off-screen browser frame rendering is currently requested.
   @visibleForTesting
   bool get isRenderingActive => _renderingActive;
+
+  /// Whether the host desktop window is currently hidden or minimized.
+  @visibleForTesting
+  bool get isWindowHidden => _windowHidden;
 
   /// Maximum bounded retry attempts for recoverable startup failures.
   static const int maxStartupRetries = 3;
@@ -164,9 +170,10 @@ class ChromiumPlaybackEngine implements PlaybackController {
 
   void _setRenderingActive(
     ChromiumYoutubePlayerController player,
-    bool active,
-  ) {
-    if (_renderingActive == active) return;
+    bool active, {
+    bool force = false,
+  }) {
+    if (!force && _renderingActive == active) return;
     _renderingActive = active;
     unawaited(
       player.webViewController.setRenderingActive(active).catchError((
@@ -179,6 +186,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
 
   bool get _shouldRenderSurface =>
       _surfaceVisible &&
+      !_windowHidden &&
       _wantsPlaying &&
       (_status.state == PlaybackState.playing ||
           _status.state == PlaybackState.buffering ||
@@ -189,13 +197,27 @@ class ChromiumPlaybackEngine implements PlaybackController {
   }
 
   /// Updates whether the host UI currently shows the Chromium video surface
-  /// (for example, false when the mini-video is hidden or the desktop window is
-  /// minimized). Audio playback continues unaffected.
+  /// (for example, false when the mini-video is hidden). Audio playback
+  /// continues unaffected.
   void setSurfaceVisible(bool visible) {
     if (_surfaceVisible == visible) return;
     _surfaceVisible = visible;
     final player = _player;
-    if (!_closed && _chromium && player != null) {
+    if (!_closed && _chromium && player != null && _playerReady) {
+      _syncRenderingActive(player);
+    }
+  }
+
+  /// Updates whether the desktop host window is minimized or hidden.
+  ///
+  /// Driven directly from top-level app lifecycle events so off-screen
+  /// Chromium rendering throttles to 1 FPS while minimized without depending on
+  /// [TickerMode]-paused UI consumers, while audio and JS stay active.
+  void setWindowHidden(bool hidden) {
+    if (_windowHidden == hidden) return;
+    _windowHidden = hidden;
+    final player = _player;
+    if (!_closed && _chromium && player != null && _playerReady) {
       _syncRenderingActive(player);
     }
   }
@@ -249,6 +271,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
           }
         }
         _player = null;
+        _playerReady = false;
         final subscription = _playerSubscription;
         _playerSubscription = null;
         await subscription?.cancel();
@@ -279,11 +302,24 @@ class ChromiumPlaybackEngine implements PlaybackController {
       );
   }
 
+  static String _formatYoutubePlayerError(Object? rawCode) {
+    final code = rawCode is num ? rawCode.toInt() : int.tryParse('$rawCode');
+    const unavailableCodes = <int>{2, 100, 101, 105, 150, 152, 153};
+    if (code != null && unavailableCodes.contains(code)) {
+      return 'unavailable_media:$code';
+    }
+    return 'error:youtube_${rawCode ?? 'unknown'}';
+  }
+
   void _fail(Object error, int generation) {
     if (!_valid(generation)) return;
     _publish(
       _status.copyWith(state: PlaybackState.error, error: error.toString()),
     );
+    final player = _player;
+    if (_chromium && player != null && _playerReady) {
+      _syncRenderingActive(player);
+    }
     _event(PlaybackEventType.playbackError, message: error.toString());
   }
 
@@ -368,6 +404,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
     try {
       final previous = _player;
       _player = null;
+      _playerReady = false;
       final subscription = _playerSubscription;
       _playerSubscription = null;
       await subscription?.cancel();
@@ -406,6 +443,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
           if (!_valid(generation)) return;
           final createdPlayer = createPlayer();
           player = _player = createdPlayer;
+          _playerReady = false;
           _renderingActive = true;
           final createdSubscription = createdPlayer.events.listen(
             (event) => _receive(event, generation, createdPlayer),
@@ -418,6 +456,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
             await createdSubscription.cancel();
             if (identical(_player, createdPlayer)) {
               _player = null;
+              _playerReady = false;
               await createdPlayer.dispose();
             }
           }
@@ -427,6 +466,10 @@ class ChromiumPlaybackEngine implements PlaybackController {
             await discardStalePlayer();
             return;
           }
+          _playerReady = true;
+          // Push initial visibility synchronously after browser creation so
+          // a minimize or surface-hide arriving during startup is never dropped.
+          _setRenderingActive(createdPlayer, _shouldRenderSurface, force: true);
           await createdPlayer.setVolume((_status.volume * 100).round());
           if (!_valid(generation)) {
             await discardStalePlayer();
@@ -472,7 +515,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
             }
             _setRenderingActive(createdPlayer, false);
             _scheduleIdleRelease();
-          } else if (!_surfaceVisible) {
+          } else if (!_shouldRenderSurface) {
             _setRenderingActive(createdPlayer, false);
           }
           if (!_valid(generation)) {
@@ -492,6 +535,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
             _playerSubscription = null;
             await player?.dispose();
             _player = null;
+            _playerReady = false;
             return;
           }
           if (_isPermanentCefInitFailure(e) || _isConfigurationFailure(e)) {
@@ -505,6 +549,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
             _playerSubscription = null;
             await player?.dispose();
             _player = null;
+            _playerReady = false;
             await Future.delayed(
               Duration(milliseconds: 250 * (1 << (retries - 1))),
             );
@@ -524,6 +569,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
           )) {
         final detachedPlayer = _player;
         _player = null;
+        _playerReady = false;
         await _playerSubscription?.cancel();
         _playerSubscription = null;
         await detachedPlayer?.dispose();
@@ -532,6 +578,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
       }
       final failedPlayer = _player;
       _player = null;
+      _playerReady = false;
       await _playerSubscription?.cancel();
       _playerSubscription = null;
       await failedPlayer?.dispose();
@@ -593,6 +640,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
       final subscription = _playerSubscription;
       _playerSubscription = null;
       _player = null;
+      _playerReady = false;
       // Serialize cleanup before a user or PlayerNotifier recovery opens a new
       // browser. Stale events from the dead browser must no longer be accepted.
       _opening = () async {
@@ -613,14 +661,10 @@ class ChromiumPlaybackEngine implements PlaybackController {
       return;
     }
     if (event['PlayerError'] != null || event['AutoplayBlocked'] == true) {
-      _fail(
-        StateError(
-          event['AutoplayBlocked'] == true
-              ? 'YouTube autoplay blocked'
-              : 'YouTube error ${event['PlayerError']}',
-        ),
-        generation,
-      );
+      final errorMessage = event['AutoplayBlocked'] == true
+          ? 'error:youtube_autoplay_blocked'
+          : _formatYoutubePlayerError(event['PlayerError']);
+      _fail(errorMessage, generation);
       return;
     }
     final state = event['StateChange'];
@@ -682,7 +726,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
         final previous = _status.state;
         if ((state == 1 || state == 3) && _wantsPlaying) {
           _cancelIdleRelease();
-          _setRenderingActive(player, _surfaceVisible);
+          _setRenderingActive(player, _surfaceVisible && !_windowHidden);
         } else if (state == 2 || state == 0 || state == 5) {
           _setRenderingActive(player, false);
           if (!_wantsPlaying || state == 0) {
@@ -823,7 +867,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
     await startPlaybackService?.call();
     if (!_valid(generation) || !_wantsPlaying) return;
     try {
-      _setRenderingActive(player, _surfaceVisible);
+      _setRenderingActive(player, _surfaceVisible && !_windowHidden);
       await player.playVideo();
     } catch (error) {
       if (_isExpectedDetachmentOrShutdown(
@@ -846,6 +890,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
     _cancelIdleRelease();
     final player = _player;
     _player = null;
+    _playerReady = false;
     final subscription = _playerSubscription;
     _playerSubscription = null;
     await subscription?.cancel();
@@ -985,6 +1030,7 @@ class ChromiumPlaybackEngine implements PlaybackController {
     _cancelIdleRelease();
     final player = _player;
     _player = null;
+    _playerReady = false;
     final playerSubscription = _playerSubscription;
     _playerSubscription = null;
     await playerSubscription?.cancel();

@@ -115,6 +115,7 @@ class PpPlayerAudioHandler extends BaseAudioHandler with QueueHandler {
         'durationMs': item?.duration?.inMilliseconds,
         'artCacheFile': item?.extras?['artCacheFile'],
         'playing': state.playing,
+        'processingState': state.processingState.name,
         'positionMs': state.updatePosition.inMilliseconds,
         'speed': state.speed,
       });
@@ -371,6 +372,7 @@ class PpPlayerAudioHandler extends BaseAudioHandler with QueueHandler {
         processingState: AudioProcessingState.idle,
       ),
     );
+    await _publishIosNowPlaying();
     await super.stop();
   }
 }
