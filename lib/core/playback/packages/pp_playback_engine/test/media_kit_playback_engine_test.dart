@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
-import 'package:media_kit/media_kit.dart' show VideoParams, SubtitleTrack;
+import 'package:media_kit/media_kit.dart'
+    show VideoParams, SubtitleTrack, PlatformPlayer;
 import 'package:media_kit_video/media_kit_video.dart' show VideoController;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pp_playback_engine/pp_playback_engine.dart';
@@ -602,5 +603,42 @@ void main() {
         reason: 'no playing/buffering updates after dispose',
       );
     });
+
+    test(
+      'unblockDetachedVideoControllerInit releases stalled VideoController wait off-screen',
+      () async {
+        final stalledPlatform =
+            _FakePlatformPlayer()..isVideoControllerAttached = true;
+        await MediaKitPlayerAdapter.unblockDetachedVideoControllerInit(
+          stalledPlatform,
+          timeout: const Duration(milliseconds: 20),
+        );
+        expect(stalledPlatform.isVideoControllerAttached, isFalse);
+        await stalledPlatform.waitForVideoControllerInitializationIfAttached;
+
+        final readyPlatform =
+            _FakePlatformPlayer()..isVideoControllerAttached = true;
+        readyPlatform.videoControllerCompleter.complete();
+        await MediaKitPlayerAdapter.unblockDetachedVideoControllerInit(
+          readyPlatform,
+          timeout: const Duration(milliseconds: 20),
+        );
+        expect(readyPlatform.isVideoControllerAttached, isTrue);
+      },
+    );
   });
+}
+
+class _FakePlatformPlayer extends Fake implements PlatformPlayer {
+  @override
+  bool isVideoControllerAttached = false;
+
+  @override
+  final Completer<void> videoControllerCompleter = Completer<void>();
+
+  @override
+  Future<void> get waitForVideoControllerInitializationIfAttached =>
+      isVideoControllerAttached
+          ? videoControllerCompleter.future
+          : Future.value();
 }

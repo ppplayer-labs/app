@@ -28,6 +28,7 @@ import 'package:macos_file_open_handler/macos_file_open_handler.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'core/player/player_provider.dart';
+import 'core/playback/chromium_playback_engine.dart';
 import 'core/playback/playback_providers.dart'
     show localPlaybackControllerProvider;
 import 'core/local_library/local_library_service.dart';
@@ -36,13 +37,44 @@ import 'features/player/player_providers.dart' show appWindowHiddenProvider;
 /// Global access to the provider container for the [AudioHandler].
 late ProviderContainer globalContainer;
 
+/// Keeps core playback, OS media-sync, and macOS Dock menu subscriptions alive
+/// on the root [ProviderContainer] independently of widget-tree [TickerMode].
+///
+/// Desktop windows disable [TickerMode] while minimized or hidden to stop UI
+/// animations and unnecessary widget rebuilds. Because Riverpod 3 pauses widget
+/// [ProviderSubscription]s when [TickerMode] is disabled, keeping these
+/// non-visual subscriptions at container scope prevents `playbackStatusProvider`
+/// and `MediaSyncService` from pausing during background playback.
+@visibleForTesting
+List<ProviderSubscription<Object?>> bindBackgroundPlaybackProviders(
+  ProviderContainer container, {
+  required bool enableMacOSDockMenu,
+}) {
+  return [
+    container.listen(playerProvider, (_, _) {}),
+    container.listen(mediaSyncServiceProvider, (_, _) {}),
+    if (enableMacOSDockMenu)
+      container.listen(dockMenuServiceProvider, (_, _) {}),
+  ];
+}
+
 /// Coordinates one-shot, ordered shutdown of playback engines, browser
 /// controllers, and Riverpod providers before process exit.
 class AppShutdownCoordinator {
-  AppShutdownCoordinator(this._containerProvider);
+  AppShutdownCoordinator(
+    this._containerProvider, {
+    List<ProviderSubscription<Object?>>? subscriptions,
+  }) : _subscriptions = List<ProviderSubscription<Object?>>.of(
+         subscriptions ?? const [],
+       );
 
   final ProviderContainer Function() _containerProvider;
+  final List<ProviderSubscription<Object?>> _subscriptions;
   Future<void>? _shutdownFuture;
+
+  void attachSubscriptions(List<ProviderSubscription<Object?>> subscriptions) {
+    _subscriptions.addAll(subscriptions);
+  }
 
   Future<void> shutdown() => _shutdownFuture ??= _performShutdown();
 
@@ -59,6 +91,14 @@ class AppShutdownCoordinator {
     } catch (error) {
       debugPrint('[shutdown] Playback disposal error: $error');
     }
+    for (final subscription in _subscriptions) {
+      try {
+        subscription.close();
+      } catch (error) {
+        debugPrint('[shutdown] Subscription close error: $error');
+      }
+    }
+    _subscriptions.clear();
     try {
       container.dispose();
     } catch (error) {
@@ -222,15 +262,18 @@ void main() async {
   bootstrapContainer.dispose();
   appShutdownCoordinator = AppShutdownCoordinator(() => globalContainer);
 
-  // Initialize background media sync service
-  startupLog('MediaSyncService init');
-  globalContainer.read(mediaSyncServiceProvider);
+  // Keep playback, OS media sync, and macOS Dock menu active while minimized.
+  startupLog('Background playback providers bind');
+  appShutdownCoordinator.attachSubscriptions(
+    bindBackgroundPlaybackProviders(
+      globalContainer,
+      enableMacOSDockMenu: !kIsWeb && Platform.isMacOS,
+    ),
+  );
   startupLog('MediaSyncService ready');
 
-  // Initialize native dock menu service for macOS
+  // Initialize native file open handler for macOS
   if (!kIsWeb && Platform.isMacOS) {
-    globalContainer.read(dockMenuServiceProvider);
-
     // Register file open handler
     MacosFileOpenHandler.instance.listen(
       (files) async {
@@ -326,6 +369,15 @@ class _AppLifecycleLoggerState extends ConsumerState<_AppLifecycleLogger>
       if (_isDesktopWindowHidden != hidden) {
         setState(() => _isDesktopWindowHidden = hidden);
         ref.read(appWindowHiddenProvider.notifier).setHidden(hidden);
+        final container = ProviderScope.containerOf(context, listen: false);
+        if (container.exists(localPlaybackControllerProvider)) {
+          final localController = container.read(
+            localPlaybackControllerProvider,
+          );
+          if (localController is ChromiumPlaybackEngine) {
+            localController.setWindowHidden(hidden);
+          }
+        }
       }
     }
     if (kDebugMode) {

@@ -1,7 +1,9 @@
-import 'package:flutter/foundation.dart';
+import 'dart:async';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ppplayer/core/playback/playback_providers.dart';
+import 'package:ppplayer/core/services/dock_menu_service.dart';
 import 'package:ppplayer/main.dart'
     show AppShutdownCoordinator, shouldShutdownOnAppDetach;
 
@@ -15,6 +17,7 @@ class _FakePlaybackController extends Fake implements PlaybackController {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test(
     'AppShutdownCoordinator disposes active playback controller and container exactly once',
     () async {
@@ -98,4 +101,67 @@ void main() {
       );
     },
   );
+
+  test(
+    'AppShutdownCoordinator closes attached background subscriptions and disposes DockMenuService handler',
+    () async {
+      final tickProvider = NotifierProvider<_CounterNotifier, int>(
+        _CounterNotifier.new,
+      );
+      var listenerDisposed = false;
+      final watchedProvider = Provider<int>((ref) {
+        ref.onDispose(() => listenerDisposed = true);
+        return ref.watch(tickProvider);
+      });
+      final container = ProviderContainer();
+      final sub = container.listen(watchedProvider, (_, _) {});
+      expect(container.read(watchedProvider), 0);
+
+      final coordinator = AppShutdownCoordinator(() => container)
+        ..attachSubscriptions([sub]);
+      await coordinator.shutdown();
+
+      expect(sub.closed, isTrue);
+      expect(listenerDisposed, isTrue);
+
+      const dockChannel = MethodChannel('com.ppplayer/dock_menu');
+      final fakeDockController = _FakePlaybackController();
+      final dockContainer = ProviderContainer(
+        overrides: [
+          localPlaybackControllerProvider.overrideWithValue(fakeDockController),
+        ],
+      );
+      dockContainer.read(dockMenuServiceProvider);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+      // While alive, unknown method calls reach DockMenuService and encode UNIMPLEMENTED.
+      final liveReply = Completer<ByteData?>();
+      await messenger.handlePlatformMessage(
+        dockChannel.name,
+        const StandardMethodCodec().encodeMethodCall(const MethodCall('probe')),
+        liveReply.complete,
+      );
+      final liveBytes = await liveReply.future;
+      expect(liveBytes, isNotNull);
+
+      dockContainer.dispose();
+
+      // MethodChannel handler must be cleared on container disposal (returns null envelope).
+      final disposedReply = Completer<ByteData?>();
+      await messenger.handlePlatformMessage(
+        dockChannel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('playPause'),
+        ),
+        disposedReply.complete,
+      );
+      expect(await disposedReply.future, isNull);
+    },
+  );
+}
+
+class _CounterNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
 }

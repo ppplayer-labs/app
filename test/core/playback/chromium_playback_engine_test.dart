@@ -62,6 +62,61 @@ class NativeFallback extends Fake implements PlaybackController {
   }
 }
 
+class _RecordingWebViewController extends Fake
+    implements ChromiumWebViewController {
+  final renderingCalls = <bool>[];
+  @override
+  bool get isDetached => false;
+  @override
+  bool get isDisposed => false;
+  @override
+  Future<void> setRenderingActive(bool active) async {
+    renderingCalls.add(active);
+  }
+}
+
+class _InitializedVisibilityFixture extends Fake
+    implements ChromiumYoutubePlayerController {
+  final messages = StreamController<Map<String, Object?>>.broadcast(sync: true);
+  final webView = _RecordingWebViewController();
+  final calls = <String>[];
+  Completer<void>? initGate;
+
+  @override
+  Stream<Map<String, Object?>> get events => messages.stream;
+  @override
+  ChromiumWebViewController get webViewController => webView;
+  @override
+  Future<void> initialize() async {
+    calls.add('init_start');
+    await initGate?.future;
+    calls.add('init_done');
+  }
+
+  @override
+  Future<void> setVolume(int volume) async => calls.add('volume:$volume');
+  @override
+  Future<void> loadVideoById({
+    required String videoId,
+    double startSeconds = 0,
+    double? endSeconds,
+  }) async {
+    calls.add('load:$videoId');
+  }
+
+  @override
+  Future<void> pauseVideo() async => calls.add('pause');
+  @override
+  Future<void> playVideo() async => calls.add('play');
+  @override
+  Future<double> get duration async => 180.0;
+  @override
+  Future<void> dispose() async {
+    calls.add('dispose');
+    await messages.close();
+  }
+}
+
 class YoutubeFixture extends Fake implements ChromiumYoutubePlayerController {
   final messages = StreamController<Map<String, Object?>>.broadcast(sync: true);
   final calls = <String>[];
@@ -693,6 +748,110 @@ void main() {
       await engine.play(video);
       expect(engine.currentStatus.state, isNot(PlaybackState.error));
       expect(engine.currentStatus.error, isNull);
+    },
+  );
+
+  test(
+    'YouTube PlayerError and AutoplayBlocked map to PlayerNotifier failover prefixes and throttle rendering',
+    () async {
+      const unavailableCodes = [2, 100, 101, 105, 150, 152, 153];
+      for (final code in unavailableCodes) {
+        await engine.play(video);
+        players.last.messages.add({'StateChange': 1});
+        expect(engine.isRenderingActive, isTrue);
+
+        players.last.messages.add({'PlayerError': code});
+        expect(engine.currentStatus.state, PlaybackState.error);
+        expect(engine.currentStatus.error, 'unavailable_media:$code');
+        expect(engine.isRenderingActive, isFalse);
+      }
+
+      await engine.play(video);
+      players.last.messages.add({'StateChange': 1});
+      players.last.messages.add({'PlayerError': 5});
+      expect(engine.currentStatus.state, PlaybackState.error);
+      expect(engine.currentStatus.error, 'error:youtube_5');
+      expect(engine.isRenderingActive, isFalse);
+
+      await engine.play(video);
+      players.last.messages.add({'StateChange': 1});
+      players.last.messages.add({'AutoplayBlocked': true});
+      expect(engine.currentStatus.state, PlaybackState.error);
+      expect(engine.currentStatus.error, 'error:youtube_autoplay_blocked');
+      expect(engine.isRenderingActive, isFalse);
+    },
+  );
+
+  test(
+    'minimizing during pending initialize() pushes setRenderingActive(false) before loadVideoById and inherits hidden state on new tracks',
+    () async {
+      await engine.dispose();
+      native = NativeFallback();
+      final recordedPlayers = <_InitializedVisibilityFixture>[];
+      final initGate = Completer<void>();
+      engine = ChromiumPlaybackEngine(
+        fallback: native,
+        initializeCef: () async {},
+        createPlayer: () {
+          final p = _InitializedVisibilityFixture();
+          if (recordedPlayers.isEmpty) p.initGate = initGate;
+          recordedPlayers.add(p);
+          return p;
+        },
+      );
+
+      final playFuture = engine.play(video);
+      await Future<void>.delayed(Duration.zero);
+      // Minimize happens BEFORE initialize() completes — must NOT drop IPC.
+      engine.setWindowHidden(true);
+      expect(recordedPlayers.single.webView.renderingCalls, isEmpty);
+
+      initGate.complete();
+      await playFuture;
+      expect(recordedPlayers.single.webView.renderingCalls, [false]);
+      expect(engine.isRenderingActive, isFalse);
+
+      // Next track created while hidden inherits setRenderingActive(false) directly.
+      await engine.play(
+        const PlaybackTrack(id: 'dQw4w9WgXcQ', title: 'Track 2'),
+      );
+      expect(recordedPlayers.last.webView.renderingCalls, [false]);
+      expect(
+        recordedPlayers.last.calls.indexOf('load:dQw4w9WgXcQ'),
+        greaterThan(recordedPlayers.last.calls.indexOf('init_done')),
+      );
+    },
+  );
+
+  test(
+    'duplicate StateChange ended events emit at most one trackEnded event and cancellation prevents stale updates',
+    () async {
+      final events = <PlaybackEvent>[];
+      final sub = engine.eventStream.listen(events.add);
+      addTearDown(sub.cancel);
+
+      await engine.play(video);
+      players.single.messages.add({'StateChange': 1});
+      players.single.messages.add({'StateChange': 0});
+      players.single.messages.add({'StateChange': 0});
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        events.where((e) => e.type == PlaybackEventType.trackEnded),
+        hasLength(1),
+      );
+
+      // Concurrent switch: stale player messages after stop/switch cannot emit trackEnded.
+      final first = players.single;
+      await engine.play(
+        const PlaybackTrack(id: 'dQw4w9WgXcQ', title: 'Second'),
+      );
+      first.messages.add({'StateChange': 1});
+      first.messages.add({'StateChange': 0});
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        events.where((e) => e.type == PlaybackEventType.trackEnded),
+        hasLength(1),
+      );
     },
   );
 }

@@ -70,6 +70,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(calls.map((c) => c.method), everyElement('updateNowPlaying'));
       expect(calls.last.arguments, containsPair('playing', false));
+      expect(calls.last.arguments, containsPair('processingState', 'ready'));
       expect(calls.last.arguments, containsPair('positionMs', 12000));
       for (final method in ['pause', 'play', 'next', 'previous', 'seek']) {
         final reply = Completer<ByteData?>();
@@ -90,6 +91,71 @@ void main() {
         AudioProcessingState.ready,
       );
       channel.setMethodCallHandler(null);
+      messenger.setMockMethodCallHandler(channel, null);
+      container.dispose();
+    },
+  );
+
+  test(
+    'stop() publishes playing=false and processingState=idle and all remote commands route cleanly',
+    () async {
+      final player = MacPlayer();
+      final container = ProviderContainer(
+        overrides: [playerProvider.overrideWith(() => player)],
+      );
+      final calls = <MethodCall>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      final handler = PpPlayerAudioHandler(
+        () => container,
+        enableIosCommands: false,
+        enableMacosCommands: true,
+        enableAndroidLifecycle: false,
+      );
+
+      for (final state in [
+        AudioProcessingState.loading,
+        AudioProcessingState.buffering,
+        AudioProcessingState.ready,
+        AudioProcessingState.completed,
+        AudioProcessingState.error,
+      ]) {
+        handler.updatePlaybackState(
+          playing: state == AudioProcessingState.ready,
+          position: const Duration(seconds: 5),
+          bufferedPosition: Duration.zero,
+          processingState: state,
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          calls.last.arguments,
+          containsPair('processingState', state.name),
+        );
+      }
+
+      calls.clear();
+      await handler.stop();
+      expect(player.calls, contains('pause'));
+      expect(calls, isNotEmpty);
+      expect(calls.last.arguments, containsPair('playing', false));
+      expect(calls.last.arguments, containsPair('processingState', 'idle'));
+
+      // togglePlayPause while paused triggers play().
+      final toggleReply = Completer<ByteData?>();
+      messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('togglePlayPause'),
+        ),
+        toggleReply.complete,
+      );
+      await toggleReply.future;
+      expect(player.calls.last, 'play');
+
       messenger.setMockMethodCallHandler(channel, null);
       container.dispose();
     },
