@@ -2,7 +2,19 @@
 
 All notable changes to PPPlayer will be documented in this file.
 
-## [4.0.4] - Unreleased
+## [4.0.5] - 2026-12-02
+
+Release metadata: **4.0.5+17**, Windows MSIX **4.0.5.0** (ads-free build).
+Publisher: Devflier.
+
+### Fixed & Improved
+
+- **Desktop Background & Minimized Playback Continuity:** Bound root Riverpod playback, media-sync, and macOS Dock menu subscriptions at the container level (`bindBackgroundPlaybackProviders`) so active playback and automatic next-track advancement keep running when windows are minimized, hidden (`Cmd+H`), or moved across macOS Spaces without depending on `TickerMode`; added deterministic subscription and Dock channel teardown in `AppShutdownCoordinator` and `DockMenuService.dispose`.
+- **Independent Chromium Off-Screen Rendering Throttling & Failover:** Decoupled window-hidden state (`setWindowHidden`) from mini-video surface visibility (`_shouldRenderSurface`), synchronized OSR throttling immediately after browser initialization so newly created track players do not burst at 60 FPS while hidden, and standardized YouTube error classification (`unavailable_media:<code>`) for reliable background candidate failover.
+- **Desktop `media_kit` Background & Minimized Stream Playback:** Disabled automatic pause on backgrounding (`pauseUponEnteringBackgroundMode: false`) and added a 250ms detached-controller unblock (`MediaKitPlayerAdapter.unblockDetachedVideoControllerInit`) so HLS streams and video-capable tracks start cleanly even when launched while minimized and attach video surfaces smoothly on restore.
+- **Scoped macOS App Nap Activity Management:** Added `PPMacOSBackgroundPlaybackActivity` in `macos/Runner/AppDelegate.swift` scoping `.userInitiatedAllowingIdleSystemSleep` strictly to active `playing`, `loading`, and `buffering` states with a 15-second `completed` transition grace window, and published `processingState` on `stop()` so App Nap releases immediately when paused, stopped, errored, or terminated.
+
+## [4.0.4] - 2026-11-30
 
 Release metadata: **4.0.4+16**, Windows MSIX **4.0.4.0** (ads-free build).
 Publisher: Devflier.

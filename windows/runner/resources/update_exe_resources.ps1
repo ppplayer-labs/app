@@ -26,9 +26,9 @@ if (-not $DllPath -or -not (Test-Path $DllPath)) {
 # Resolve version from pubspec.yaml if needed for fallback synthesis
 $vMajor = 4
 $vMinor = 0
-$vPatch = 4
-$vBuild = 16
-$fileVersionStr = "4.0.4+16"
+$vPatch = 5
+$vBuild = 17
+$fileVersionStr = "4.0.5+17"
 
 $dir = $PSScriptRoot
 while ($dir -and (Test-Path $dir)) {
