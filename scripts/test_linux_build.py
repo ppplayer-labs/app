@@ -4,6 +4,7 @@ non-masked Flatpak build modes, and upstream desktop metadata tarball layout."""
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -224,9 +225,10 @@ class FlatpakManifestUpdaterTests(unittest.TestCase):
             # Missing PPPlayer archive source
             missing_in = tmp / 'missing.yml'
             missing_in.write_text(
-                original.replace(
-                    'url: https://github.com/ppplayer-labs/app/releases/download/v4.0.1/PPPlayer-Linux-x86_64.tar.gz',
+                re.sub(
+                    r'url: https://github\.com/ppplayer-labs/app/releases/download/v[^/]+/PPPlayer-Linux-x86_64\.tar\.gz',
                     'url: https://example.com/other.tar.gz',
+                    original,
                 ).replace('dest: ppplayer-bundle', 'dest: other-bundle'),
                 encoding='utf-8',
             )
@@ -300,9 +302,10 @@ class FlatpakManifestUpdaterTests(unittest.TestCase):
 
             no_sha_in = tmp / 'no_sha.yml'
             no_sha_in.write_text(
-                original.replace(
-                    '        sha256: 0afaa5b47434e562ba75bfe35ecd0bf80849b08e26742f7170e04ffb0f8be57e\n',
-                    '',
+                re.sub(
+                    r'(url: https://github\.com/ppplayer-labs/app/releases/download/v[^/]+/PPPlayer-Linux-x86_64\.tar\.gz\r?\n)        sha256: [0-9a-f]{64}\r?\n',
+                    r'\1',
+                    original,
                 ),
                 encoding='utf-8',
             )

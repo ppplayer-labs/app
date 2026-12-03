@@ -53,6 +53,31 @@
   </screenshots>
 
   <releases>
+    <release version="4.0.6" date="2026-12-03">
+      <description>
+        <p>Upgrades to hosted flutter_chromium_webview 0.5.10 with persistent named-profile CefRequestContext caching to eliminate Windows preferences error dialogs, adds a Windows single-instance launch guard, and ships verified ads-free multi-platform packages (including Snap Store revision 12).</p>
+      </description>
+    </release>
+    <release version="4.0.5" date="2026-12-02">
+      <description>
+        <p>Keeps desktop playback and automatic next-track advancement running when windows are minimized, hidden, or moved across macOS Spaces, decouples off-screen rendering throttling, unblocks detached MediaKit desktop streams, and scopes macOS App Nap strictly to active playback.</p>
+      </description>
+    </release>
+    <release version="4.0.4" date="2026-11-30">
+      <description>
+        <p>Hardens Linux MediaKit codec-error recovery, adds automatic software-rendering fallback on llvmpipe/SwiftShader/SVGA3D without invoking libva, supports GNOME Wayland full-occlusion 1 FPS Chromium throttling, and introduces a low-overhead ~11 Hz equalizer.</p>
+      </description>
+    </release>
+    <release version="4.0.3" date="2026-11-29">
+      <description>
+        <p>Adopts FUSE3 AppImage runtime, bundles portable libmpv.so.2, adds Linux Chromium sandbox preflight diagnostics, enforces root-owned .deb packaging hygiene, and adds 60-second idle paused Chromium reclamation.</p>
+      </description>
+    </release>
+    <release version="4.0.2" date="2026-11-22">
+      <description>
+        <p>Introduces lazy desktop playback restoration, persistent Chromium sessions, clean desktop shutdown, smoother Home scrolling, and an ads-free build.</p>
+      </description>
+    </release>
     <release version="4.0.1" date="2026-10-16">
       <description>
         <p>Release 4.0.1 brings playback engine optimizations, Linux packaging enhancements, and refreshed queue controls.</p>

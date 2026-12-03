@@ -124,8 +124,8 @@ modules:
     sources:
       - type: archive
         dest: ppplayer-bundle
-        url: https://github.com/ppplayer-labs/app/releases/download/v4.0.1/PPPlayer-Linux-x86_64.tar.gz
-        sha256: 0afaa5b47434e562ba75bfe35ecd0bf80849b08e26742f7170e04ffb0f8be57e
+        url: https://github.com/ppplayer-labs/app/releases/download/v4.0.6/PPPlayer-Linux-x86_64.tar.gz
+        sha256: 0ef8862fed352c1a43f6b9260ed9e57826fb766b5043ab16637076489ac3273a
         only-arches:
           - x86_64
         x-checker-data:

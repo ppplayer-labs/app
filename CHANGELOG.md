@@ -4,7 +4,7 @@ All notable changes to PPPlayer will be documented in this file.
 
 ## [4.0.6] - 2026-12-03
 
-Release metadata: **4.0.6+18**, Windows MSIX **4.0.6.0** (ads-free build).
+Release metadata: **4.0.6+18**, Windows MSIX **4.0.6.0**, Snap Store **latest/stable rev 12** (`core24`, `strict`, `amd64`, ads-free build).
 Publisher: Devflier.
 
 ### Fixed & Improved

@@ -395,7 +395,7 @@ class PackagingAndConfigTests(unittest.TestCase):
         self.assertIn('refs/heads/main', wf)
 
         # Strictly promotion-only: no build, pack, upload, remote-build, or GitHub release commands.
-        self.assertIn('snapcraft release ppplayer 11 stable', wf)
+        self.assertIn('snapcraft release ppplayer 12 stable', wf)
         self.assertNotIn('snapcraft upload', wf)
         self.assertNotIn('snapcraft pack', wf)
         self.assertNotIn('snapcraft remote-build', wf)
@@ -405,10 +405,10 @@ class PackagingAndConfigTests(unittest.TestCase):
         self.assertNotIn('softprops/action-gh-release', wf)
         self.assertNotIn('echo "$SNAPCRAFT_STORE_CREDENTIALS"', wf)
 
-        # Fail-closed input validation and post-promotion max_revision==11 guard.
-        self.assertIn('PROMOTE_PPPLAYER_REV11_TO_STABLE', wf)
+        # Fail-closed input validation and post-promotion max_revision==12 guard.
+        self.assertIn('PROMOTE_PPPLAYER_REV12_TO_STABLE', wf)
         self.assertIn('3TBjNPNJ3n66wl8RkaKfZ91b66RFBd1S', wf)
-        self.assertIn('max_rev == 11', wf)
+        self.assertIn('max_rev == 12', wf)
 
     def test_windows_wack_hardening_removes_debug_zlib_and_normalizes_badge_and_dpi(self):
         cmake = (ROOT / 'windows/CMakeLists.txt').read_text(encoding='utf-8')

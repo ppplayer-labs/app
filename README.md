@@ -2,8 +2,8 @@
 
 PPPlayer is a Flutter media player for music discovery, local music and video libraries, network streams, and playlists. Spotify supplies catalog metadata; YouTube playback uses an embedded player. Local media uses the native playback engine.
 
-Release candidate: **4.0.2+14** (targeting `v4.0.2`, awaiting final merge and release approval).
-See [CHANGELOG.md](CHANGELOG.md) for full `4.0.2` changes and [release audit](docs/RELEASE_AUDIT_2026-10-15.md) for historical `4.0.0` audit context.
+Latest published release: **4.0.6** (`4.0.6+18`, Windows MSIX `4.0.6.0`, Snap Store `latest/stable` rev `12`, December 3, 2026 — ads-free build).
+See [CHANGELOG.md](CHANGELOG.md) for full `4.0.6` (and `4.0.2`–`4.0.5`) changes, [GitHub Release v4.0.6](https://github.com/ppplayer-labs/app/releases/tag/v4.0.6) for verified downloads and SHA-256 checksums, and [release audit](docs/RELEASE_AUDIT_2026-10-15.md) for historical `4.0.0` audit context.
 
 ## Supported Platforms
 
