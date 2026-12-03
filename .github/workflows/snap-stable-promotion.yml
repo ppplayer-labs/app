@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       expected_version:
-        description: "Exact certified Snap version expected on revision 11 (must be 4.0.5)"
+        description: "Exact certified Snap version expected on revision 12 (must be 4.0.6)"
         type: string
         required: true
         default: ""
       expected_revision:
-        description: "Exact existing Snap Store revision to promote (must be 11)"
+        description: "Exact existing Snap Store revision to promote (must be 12)"
         type: string
         required: true
         default: ""
@@ -19,7 +19,7 @@ on:
         required: true
         default: ""
       confirmation:
-        description: "Exact confirmation phrase: PROMOTE_PPPLAYER_REV11_TO_STABLE"
+        description: "Exact confirmation phrase: PROMOTE_PPPLAYER_REV12_TO_STABLE"
         type: string
         required: true
         default: ""
@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   promote-snap-stable:
-    name: Promote Certified Snap Revision 11 to latest/stable
+    name: Promote Certified Snap Revision 12 to latest/stable
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch'
     permissions:
@@ -52,19 +52,19 @@ jobs:
             echo "::error::SNAPCRAFT_STORE_CREDENTIALS secret is missing."
             exit 1
           fi
-          if [ "$EXPECTED_VERSION" != "4.0.5" ]; then
-            echo "::error::Rejected expected_version='$EXPECTED_VERSION' (only '4.0.5' is authorized)."
+          if [ "$EXPECTED_VERSION" != "4.0.6" ]; then
+            echo "::error::Rejected expected_version='$EXPECTED_VERSION' (only '4.0.6' is authorized)."
             exit 1
           fi
-          if [ "$EXPECTED_REVISION" != "11" ]; then
-            echo "::error::Rejected expected_revision='$EXPECTED_REVISION' (only revision '11' is authorized)."
+          if [ "$EXPECTED_REVISION" != "12" ]; then
+            echo "::error::Rejected expected_revision='$EXPECTED_REVISION' (only revision '12' is authorized)."
             exit 1
           fi
           if [ "$TARGET_CHANNEL" != "latest/stable" ]; then
             echo "::error::Rejected target_channel='$TARGET_CHANNEL' (only 'latest/stable' is authorized)."
             exit 1
           fi
-          if [ "$CONFIRMATION" != "PROMOTE_PPPLAYER_REV11_TO_STABLE" ]; then
+          if [ "$CONFIRMATION" != "PROMOTE_PPPLAYER_REV12_TO_STABLE" ]; then
             echo "::error::Confirmation phrase mismatch; refusing to promote."
             exit 1
           fi
@@ -108,27 +108,27 @@ jobs:
           cand = re.search(r'^\s+latest/candidate:\s+(\S+)\s+\S+\s+\((\d+)\)', info, re.MULTILINE)
           assert cand, "Could not parse latest/candidate from snap info"
           cand_ver, cand_rev = cand.group(1), cand.group(2)
-          assert cand_ver == "4.0.5" and cand_rev == "11", (
-              f"Expected latest/candidate to be 4.0.5 (11), got {cand_ver} ({cand_rev})"
+          assert cand_ver == "4.0.6" and cand_rev == "12", (
+              f"Expected latest/candidate to be 4.0.6 (12), got {cand_ver} ({cand_rev})"
           )
 
           stable = re.search(r'^\s+latest/stable:\s+(\S+)\s+\S+\s+\((\d+)\)', info, re.MULTILINE)
           assert stable, "Could not parse latest/stable from snap info"
           stable_ver, stable_rev = stable.group(1), stable.group(2)
-          assert stable_rev in ("10", "11"), (
-              f"Unexpected latest/stable revision: {stable_ver} ({stable_rev}); expected rev 10 or already 11"
+          assert stable_rev in ("11", "12"), (
+              f"Unexpected latest/stable revision: {stable_ver} ({stable_rev}); expected rev 11 or already 12"
           )
 
-          rev11_line = re.search(r'^\s*11\s+\S+\s+amd64\s+4\.0\.5\b', revs, re.MULTILINE)
-          assert rev11_line, "Revision 11 (amd64, 4.0.5) not found in snapcraft revisions output"
+          rev12_line = re.search(r'^\s*12\s+\S+\s+amd64\s+4\.0\.6\b', revs, re.MULTILINE)
+          assert rev12_line, "Revision 12 (amd64, 4.0.6) not found in snapcraft revisions output"
 
-          already_promoted = (stable_rev == "11" and stable_ver == "4.0.5")
+          already_promoted = (stable_rev == "12" and stable_ver == "4.0.6")
           print(f"PREFLIGHT_OK: candidate={cand_ver}({cand_rev}) stable={stable_ver}({stable_rev}) already_promoted={already_promoted}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"already_promoted={'true' if already_promoted else 'false'}\n")
           PY
 
-      - name: Promote Existing Revision 11 to latest/stable (No Upload)
+      - name: Promote Existing Revision 12 to latest/stable (No Upload)
         if: steps.preflight.outputs.already_promoted != 'true'
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
@@ -136,8 +136,8 @@ jobs:
           set -euo pipefail
           # The publisher macaroon is scoped to literal channel names (candidate, stable),
           # where "stable" maps implicitly to track "latest" (latest/stable).
-          echo "Executing existing-revision promotion: snapcraft release ppplayer 11 stable"
-          snapcraft release ppplayer 11 stable
+          echo "Executing existing-revision promotion: snapcraft release ppplayer 12 stable"
+          snapcraft release ppplayer 12 stable
 
       - name: Verify Post-Promotion Store Channels & Zero New Revision
         env:
@@ -164,16 +164,16 @@ jobs:
 
           stable = re.search(r'^\s+latest/stable:\s+(\S+)\s+\S+\s+\((\d+)\)', info, re.MULTILINE)
           cand = re.search(r'^\s+latest/candidate:\s+(\S+)\s+\S+\s+\((\d+)\)', info, re.MULTILINE)
-          assert stable and stable.group(1) == "4.0.5" and stable.group(2) == "11", (
-              f"Expected latest/stable=4.0.5 (11), got {stable.groups() if stable else None}"
+          assert stable and stable.group(1) == "4.0.6" and stable.group(2) == "12", (
+              f"Expected latest/stable=4.0.6 (12), got {stable.groups() if stable else None}"
           )
-          assert cand and cand.group(1) == "4.0.5" and cand.group(2) == "11", (
-              f"Expected latest/candidate=4.0.5 (11), got {cand.groups() if cand else None}"
+          assert cand and cand.group(1) == "4.0.6" and cand.group(2) == "12", (
+              f"Expected latest/candidate=4.0.6 (12), got {cand.groups() if cand else None}"
           )
 
           rev_nums = [int(m.group(1)) for m in re.finditer(r'^\s*(\d+)\s+\d{4}-\d{2}-\d{2}', revs, re.MULTILINE)]
           assert rev_nums, "Could not parse revision numbers from snapcraft revisions"
           max_rev = max(rev_nums)
-          assert max_rev == 11, f"Unexpected new Snap revision created! Highest revision is {max_rev}, expected 11"
-          print(f"VERIFIED_POST_PROMOTION: stable=4.0.5(11) candidate=4.0.5(11) max_revision={max_rev} (zero new revision uploaded)")
+          assert max_rev == 12, f"Unexpected new Snap revision created! Highest revision is {max_rev}, expected 12"
+          print(f"VERIFIED_POST_PROMOTION: stable=4.0.6(12) candidate=4.0.6(12) max_revision={max_rev} (zero new revision uploaded)")
           PY
