@@ -2,6 +2,16 @@
 
 All notable changes to PPPlayer will be documented in this file.
 
+## [4.0.6] - 2026-12-03
+
+Release metadata: **4.0.6+18**, Windows MSIX **4.0.6.0** (ads-free build).
+Publisher: Devflier.
+
+### Fixed & Improved
+
+- **Windows Chromium Profile Error Fix (`flutter_chromium_webview 0.5.10`):** Upgraded to hosted `flutter_chromium_webview ^0.5.10` (CEF 149), which caches and reuses named persistent `CefRequestContext` instances (`profile_ppplayer_youtube_session`) for the lifetime of the CEF runtime and makes `AllowAutoplay` idempotent. Eliminates the Windows `"Profile error occurred — Your preferences can not be read"` modal dialog caused by `ERROR_SHARING_VIOLATION` races during rapid track switches and 60-second idle browser reclamation.
+- **Windows Single-Instance Guard:** Added a Win32 named mutex (`Local\PPPlayer_SingleInstance_Mutex`) in `windows/runner/main.cpp` after CEF subprocess dispatch so launching PPPlayer a second time focuses the existing window instead of colliding on the shared Hive/SQLite/CEF profile directory.
+
 ## [4.0.5] - 2026-12-02
 
 Release metadata: **4.0.5+17**, Windows MSIX **4.0.5.0** (ads-free build).

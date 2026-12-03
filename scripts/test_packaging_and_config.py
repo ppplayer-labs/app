@@ -298,7 +298,7 @@ class PackagingAndConfigTests(unittest.TestCase):
         self.assertNotIn('runs-on: macos-14', pr_workflow)
         self.assertNotIn('runs-on: macos-14', release_workflow)
 
-    def test_v405_version_progression_and_preserved_microsoft_store_identity(self):
+    def test_v406_version_progression_and_preserved_microsoft_store_identity(self):
         pubspec = (ROOT / 'pubspec.yaml').read_text(encoding='utf-8')
         snap = (ROOT / 'snap/snapcraft.yaml').read_text(encoding='utf-8')
         exe_res = (ROOT / 'windows/runner/resources/update_exe_resources.ps1').read_text(
@@ -306,16 +306,17 @@ class PackagingAndConfigTests(unittest.TestCase):
         )
         changelog = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
 
-        self.assertIn('version: 4.0.5+17', pubspec)
-        self.assertIn('msix_version: 4.0.5.0', pubspec)
+        self.assertIn('version: 4.0.6+18', pubspec)
+        self.assertIn('msix_version: 4.0.6.0', pubspec)
         self.assertIn('identity_name: LucasVeneno.25880C6F60D2E', pubspec)
         self.assertIn('publisher: CN=191B0E6A-B98A-4AB5-B2FC-9EBDA47DA56E', pubspec)
         self.assertIn('publisher_display_name: Devflier', pubspec)
         self.assertIn('capabilities: internetClient, musicLibrary', pubspec)
         self.assertIn('store: true', pubspec)
 
-        self.assertIn("version: '4.0.5'", snap)
-        self.assertIn('$fileVersionStr = "4.0.5+17"', exe_res)
+        self.assertIn("version: '4.0.6'", snap)
+        self.assertIn('$fileVersionStr = "4.0.6+18"', exe_res)
+        self.assertIn('## [4.0.6] - 2026-12-03', changelog)
         self.assertIn('## [4.0.5] - 2026-12-02', changelog)
         self.assertIn('## [4.0.4] - 2026-11-30', changelog)
         self.assertIn('## [4.0.3] - 2026-11-29', changelog)

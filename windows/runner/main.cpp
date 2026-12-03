@@ -6,6 +6,50 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+
+// Prevents two desktop browser-process instances from colliding on the shared
+// Hive/SQLite/CEF profile directory. Runs strictly after CEF subprocess
+// dispatch so sandboxed renderer/utility processes are unaffected.
+class SingleInstanceGuard {
+ public:
+  SingleInstanceGuard()
+      : handle_(::CreateMutexW(nullptr, TRUE,
+                               L"Local\\PPPlayer_SingleInstance_Mutex")),
+        already_running_(handle_ != nullptr &&
+                         ::GetLastError() == ERROR_ALREADY_EXISTS) {}
+
+  ~SingleInstanceGuard() {
+    if (handle_ != nullptr) {
+      if (!already_running_) {
+        ::ReleaseMutex(handle_);
+      }
+      ::CloseHandle(handle_);
+    }
+  }
+
+  SingleInstanceGuard(const SingleInstanceGuard&) = delete;
+  SingleInstanceGuard& operator=(const SingleInstanceGuard&) = delete;
+
+  bool already_running() const { return already_running_; }
+
+ private:
+  HANDLE handle_;
+  bool already_running_;
+};
+
+void FocusExistingWindow() {
+  HWND existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"PPPlayer");
+  if (existing != nullptr) {
+    if (::IsIconic(existing)) {
+      ::ShowWindow(existing, SW_RESTORE);
+    }
+    ::SetForegroundWindow(existing);
+  }
+}
+
+}  // namespace
+
 extern "C" __declspec(dllexport) int RunWinMain(
     HINSTANCE instance, wchar_t* command_line, int show_command,
     void* sandbox_info, void* version_info) {
@@ -15,6 +59,12 @@ extern "C" __declspec(dllexport) int RunWinMain(
   (void)version_info;
   const int cef_exit = FlutterChromiumWebviewExecuteProcess(sandbox_info);
   if (cef_exit >= 0) return cef_exit;
+
+  SingleInstanceGuard single_instance;
+  if (single_instance.already_running()) {
+    FocusExistingWindow();
+    return EXIT_SUCCESS;
+  }
   // Prevent Chromium from registering a duplicate Windows system media session
   // alongside PPPlayer's own playback controls unless explicitly overridden.
   if (GetEnvironmentVariableW(L"CEF_SYSTEM_MEDIA_CONTROLS", nullptr, 0) == 0 &&
